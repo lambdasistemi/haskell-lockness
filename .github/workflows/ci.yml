@@ -16,5 +16,37 @@ jobs:
     runs-on: nixos
     steps:
       - uses: actions/checkout@v6
-      - name: Stub CI
-        run: echo "CI stub, replaced by the real CI with the first code"
+      - name: Flake check
+        run: nix flake check --quiet
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Unit tests
+        run: nix run --quiet .#unit-tests
+
+  lint:
+    name: Lint
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Lint
+        run: nix run --quiet .#lint
+
+  cabal-check:
+    name: Cabal Check
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cabal check
+        run: nix run --quiet .#cabal-check
+
+  dev-shell:
+    name: Dev Shell
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build in the dev shell
+        run: nix develop --quiet -c cabal build all -O0

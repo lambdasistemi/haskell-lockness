@@ -1,0 +1,6 @@
+- arguments:
+    - -XDerivingStrategies
+    - -XImportQualifiedPost
+    - -XLambdaCase
+    - -XNamedFieldPuns
+    - -XStrictData
