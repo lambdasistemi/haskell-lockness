@@ -1,5 +1,3 @@
-{-# OPTIONS_GHC -Wno-unused-top-binds #-}
-
 {- |
 Module      : Lockness.Seam.Codec
 Description : CBOR codecs of the Lockness seam data format, version one
@@ -8,10 +6,23 @@ License     : Apache-2.0
 
 Decoding and encoding of every object of "Lockness.Seam.Objects".
 
-A decoder accepts any valid CBOR of the format and returns the object
-together with the bytes it was decoded from; re-emitting a decoded object
-returns exactly those bytes. The encoder emits the deterministic form:
-shortest integers, definite lengths, map keys in canonical order.
+A decoder accepts any valid CBOR of the format (integers in any width,
+definite or indefinite lengths, chunked strings, map pairs in any order)
+and returns the object together with the bytes it was decoded from;
+re-emitting a decoded object returns exactly those bytes. The encoder emits
+the deterministic form: shortest integers, definite lengths, map keys in
+canonical order (shorter keys first, then bytewise).
+
+Records are closed maps: a key the format does not name is rejected, and so
+is a key given twice. The checks the format README lists as beyond what the
+CDDL says and that one object can decide are made by the decoder: an
+evidence kind is listed once in a profile, a session's binding agrees with
+its profile, and the ratios that are unit intervals have a numerator not
+above their denominator.
+
+Ledger bytes (outputs, transaction bodies, witness sets, auxiliary data and
+proofs) are the content of byte strings of the input and are never
+re-encoded.
 -}
 module Lockness.Seam.Codec
     ( -- * Decoding errors
@@ -27,12 +38,46 @@ module Lockness.Seam.Codec
     , Codec
     , decode
     , encode
+
+      -- ** The rules a decoder starts from
     , requestCodec
     , sessionCodec
     , answerCodec
     , refusalCodec
+
+      -- ** Inputs
+    , acquisitionCodec
+    , outputsRequestCodec
+    , protocolParametersRequestCodec
+    , tipRequestCodec
+    , networkTimeRequestCodec
+    , servedNetworkRequestCodec
+    , scriptRegisteredRequestCodec
+    , mintRecordRequestCodec
+    , historyRequestCodec
+    , inclusionRequestCodec
+    , transactionsRequestCodec
+    , lineageRequestCodec
+
+      -- ** Answers
     , outputsAnswerCodec
+    , protocolParametersAnswerCodec
+    , tipAnswerCodec
+    , networkTimeAnswerCodec
+    , servedNetworkAnswerCodec
+    , scriptRegisteredAnswerCodec
+    , mintRecordAnswerCodec
+    , historyAnswerCodec
+    , inclusionAnswerCodec
     , transactionsAnswerCodec
+    , lineageAnswerCodec
+
+      -- ** Refusals
+    , unavailablePointRefusalCodec
+    , sessionEndedRefusalCodec
+    , wrongNetworkRefusalCodec
+    , notCoveredRefusalCodec
+    , unavailableRefusalCodec
 
       -- * Objects by rule name
     , AnyObject (..)
@@ -41,19 +86,30 @@ module Lockness.Seam.Codec
     , encodeAny
     ) where
 
-import Codec.CBOR.Term (Term)
+import Codec.CBOR.Read (deserialiseFromBytes)
+import Codec.CBOR.Term (Term (..), decodeTerm, encodeTerm)
+import Codec.CBOR.Write (toLazyByteString)
+import Control.Monad (unless, void, when, zipWithM, (>=>))
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as LBS
+import Data.Coerce (Coercible, coerce)
+import Data.Int (Int64)
+import Data.List (nub, sortOn)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Text.Lazy qualified as TL
+import Data.Word (Word16, Word32, Word64)
 import Lockness.Seam.Objects
-    ( Answer
-    , OutputsAnswer
-    , Refusal
-    , Request
-    , Session
-    , TransactionsAnswer
-    )
+
+-- ---------------------------------------------------------------------
+-- Errors, codecs and received objects
 
 -- | Why a byte string is not an object of the format.
 newtype DecodeError = DecodeError Text
@@ -76,89 +132,1188 @@ data Codec a = Codec
     , codecFromTerm :: Term -> Either DecodeError a
     }
 
-unimplemented :: Codec a
-unimplemented =
-    Codec
-        (const (error "encoding is not implemented"))
-        (const (Left (DecodeError "decoding is not implemented")))
-
-requestCodec :: Codec Request
-requestCodec = unimplemented
-
-sessionCodec :: Codec Session
-sessionCodec = unimplemented
-
-answerCodec :: Codec Answer
-answerCodec = unimplemented
-
-refusalCodec :: Codec Refusal
-refusalCodec = unimplemented
-
-outputsAnswerCodec :: Codec OutputsAnswer
-outputsAnswerCodec = unimplemented
-
-transactionsAnswerCodec :: Codec TransactionsAnswer
-transactionsAnswerCodec = unimplemented
-
 -- | Decode a whole byte string as one object.
 decode :: Codec a -> ByteString -> Either DecodeError (Received a)
-decode _ _ = Left (DecodeError "decoding is not implemented")
+decode codec bytes = do
+    term <- parse bytes
+    value <- codecFromTerm codec term
+    pure (Received value bytes)
+
+parse :: ByteString -> Either DecodeError Term
+parse bytes = case deserialiseFromBytes decodeTerm (LBS.fromStrict bytes) of
+    Left err -> failWith ("not CBOR: " <> T.pack (show err))
+    Right (rest, term)
+        | LBS.null rest -> Right term
+        | otherwise -> failWith "bytes after the object"
 
 -- | The deterministic encoding of an object.
 encode :: Codec a -> a -> ByteString
-encode _ _ = error "encoding is not implemented"
+encode codec = LBS.toStrict . toLazyByteString . encodeTerm . codecToTerm codec
+
+failWith :: Text -> Either DecodeError a
+failWith = Left . DecodeError
+
+inContext :: Text -> Either DecodeError a -> Either DecodeError a
+inContext context =
+    first (\(DecodeError why) -> DecodeError (context <> ": " <> why))
+
+-- ---------------------------------------------------------------------
+-- Building blocks
+
+imap :: (a -> b) -> (b -> a) -> Codec a -> Codec b
+imap to from (Codec enc dec) = Codec (enc . from) (fmap to . dec)
+
+newtypeC :: (Coercible a b) => Codec a -> Codec b
+newtypeC = imap coerce coerce
+
+-- | Check a decoded value; the encoder is not checked.
+validated :: (a -> Either Text a) -> Codec a -> Codec a
+validated check (Codec enc dec) =
+    Codec enc (dec >=> either failWith pure . check)
+
+asInteger :: Term -> Either DecodeError Integer
+asInteger = \case
+    TInt n -> Right (toInteger n)
+    TInteger n -> Right n
+    _ -> failWith "not an integer"
+
+integerWithin :: Integer -> Integer -> Codec Integer
+integerWithin low high =
+    Codec TInteger $ \term -> do
+        n <- asInteger term
+        unless (low <= n && n <= high) $
+            failWith
+                ( "integer "
+                    <> T.pack (show n)
+                    <> " outside "
+                    <> T.pack (show low)
+                    <> ".."
+                    <> T.pack (show high)
+                )
+        pure n
+
+-- | An unsigned integer of a bounded type.
+unsigned :: forall a. (Integral a, Bounded a) => Codec a
+unsigned =
+    imap
+        fromInteger
+        toInteger
+        (integerWithin 0 (toInteger (maxBound :: a)))
+
+word64C :: Codec Word64
+word64C = unsigned
+
+word32C :: Codec Word32
+word32C = unsigned
+
+word16C :: Codec Word16
+word16C = unsigned
+
+-- | An unsigned integer up to a bound.
+upTo :: Integer -> Codec Word64
+upTo high = imap fromInteger toInteger (integerWithin 0 high)
+
+int64C :: Codec Int64
+int64C =
+    imap
+        fromInteger
+        toInteger
+        ( integerWithin
+            (toInteger (minBound :: Int64))
+            (toInteger (maxBound :: Int64))
+        )
+
+bytesC :: Codec ByteString
+bytesC = Codec TBytes $ \case
+    TBytes b -> Right b
+    TBytesI b -> Right (LBS.toStrict b)
+    _ -> failWith "not a byte string"
+
+sizedBytes :: Int -> Codec ByteString
+sizedBytes size = validated check bytesC
+  where
+    check b
+        | BS.length b == size = Right b
+        | otherwise =
+            Left
+                ( "byte string of "
+                    <> T.pack (show (BS.length b))
+                    <> " bytes, expected "
+                    <> T.pack (show size)
+                )
+
+atMostBytes :: Int -> Codec ByteString
+atMostBytes size = validated check bytesC
+  where
+    check b
+        | BS.length b <= size = Right b
+        | otherwise =
+            Left
+                ( "byte string of "
+                    <> T.pack (show (BS.length b))
+                    <> " bytes, at most "
+                    <> T.pack (show size)
+                    <> " expected"
+                )
+
+textC :: Codec Text
+textC = Codec TString $ \case
+    TString t -> Right t
+    TStringI t -> Right (TL.toStrict t)
+    _ -> failWith "not a text string"
+
+boolC :: Codec Bool
+boolC = Codec TBool $ \case
+    TBool b -> Right b
+    _ -> failWith "not a boolean"
+
+nullable :: Codec a -> Codec (Maybe a)
+nullable (Codec enc dec) =
+    Codec (maybe TNull enc) $ \case
+        TNull -> Right Nothing
+        term -> Just <$> dec term
+
+-- | A text string among the names of an enumeration.
+enumC :: (Bounded a, Enum a) => (a -> Text) -> Codec a
+enumC name = Codec (TString . name) $ \term -> do
+    given <- codecFromTerm textC term
+    case [x | x <- [minBound .. maxBound], name x == given] of
+        (x : _) -> Right x
+        [] -> failWith ("unknown name " <> given)
+
+items :: Term -> Either DecodeError [Term]
+items = \case
+    TList xs -> Right xs
+    TListI xs -> Right xs
+    _ -> failWith "not an array"
+
+listC :: Codec a -> Codec [a]
+listC (Codec enc dec) =
+    Codec (TList . map enc) $ \term -> do
+        xs <- items term
+        zipWithM
+            (\i x -> inContext (T.pack (show i)) (dec x))
+            [0 :: Int ..]
+            xs
+
+nonEmptyC :: Codec a -> Codec (NonEmpty a)
+nonEmptyC element =
+    Codec (codecToTerm (listC element) . NE.toList) $ \term -> do
+        xs <- codecFromTerm (listC element) term
+        case xs of
+            [] -> failWith "empty array"
+            (x : rest) -> Right (x :| rest)
+
+-- | A tagged array: its tag and the elements after it.
+tagged :: Term -> Either DecodeError (Text, [Term])
+tagged term = do
+    xs <- items term
+    case xs of
+        (tag : rest) -> do
+            name <- codecFromTerm textC tag
+            Right (name, rest)
+        [] -> failWith "empty array"
+
+-- ---------------------------------------------------------------------
+-- Records: closed maps with text keys
+
+-- | The pairs of a map, keyed by text; a repeated key fails.
+asRecord :: Term -> Either DecodeError (Map Text Term)
+asRecord term = do
+    pairs <- case term of
+        TMap kvs -> Right kvs
+        TMapI kvs -> Right kvs
+        _ -> failWith "not a map"
+    foldl step (Right Map.empty) pairs
+  where
+    step acc (k, v) = do
+        m <- acc
+        key <- inContext "map key" (codecFromTerm textC k)
+        when (Map.member key m) $ failWith ("key " <> key <> " given twice")
+        Right (Map.insert key v m)
+
+-- | A map in canonical order: shorter keys first, then bytewise.
+mapTerm :: [(Text, Term)] -> Term
+mapTerm fields =
+    TMap [(TString k, v) | (k, v) <- sortOn order fields]
+  where
+    order (k, _) = let e = TE.encodeUtf8 k in (BS.length e, e)
+
+newtype Fields a
+    = Fields (Map Text Term -> Either DecodeError (a, Map Text Term))
+
+instance Functor Fields where
+    fmap f (Fields g) = Fields (fmap (first f) . g)
+
+instance Applicative Fields where
+    pure a = Fields (\m -> Right (a, m))
+    Fields f <*> Fields g = Fields $ \m -> do
+        (h, m') <- f m
+        (a, m'') <- g m'
+        Right (h a, m'')
+
+{- | The fields of a record of type @i@, read as an @a@. Applicative, so a
+record codec is written once for both directions.
+-}
+data RecordCodec i a
+    = RecordCodec (i -> [(Text, Term)]) (Fields a)
+
+instance Functor (RecordCodec i) where
+    fmap f (RecordCodec w r) = RecordCodec w (fmap f r)
+
+instance Applicative (RecordCodec i) where
+    pure a = RecordCodec (const []) (pure a)
+    RecordCodec w r <*> RecordCodec w' r' =
+        RecordCodec (\i -> w i <> w' i) (r <*> r')
+
+-- | A key that must be present.
+required :: Text -> (i -> a) -> Codec a -> RecordCodec i a
+required key get codec =
+    RecordCodec (\i -> [(key, codecToTerm codec (get i))]) $
+        Fields $ \m -> case Map.lookup key m of
+            Nothing -> failWith ("missing key " <> key)
+            Just term -> do
+                a <- inContext key (codecFromTerm codec term)
+                Right (a, Map.delete key m)
+
+-- | A key that may be absent; present, it holds the codec's value.
+optional
+    :: Text -> (i -> Maybe a) -> Codec a -> RecordCodec i (Maybe a)
+optional key get codec =
+    RecordCodec
+        (\i -> [(key, codecToTerm codec a) | Just a <- [get i]])
+        $ Fields
+        $ \m -> case Map.lookup key m of
+            Nothing -> Right (Nothing, m)
+            Just term -> do
+                a <- inContext key (codecFromTerm codec term)
+                Right (Just a, Map.delete key m)
+
+-- | A key that always holds one given value.
+fixed :: (Eq a) => Text -> Codec a -> a -> RecordCodec i ()
+fixed key codec value =
+    void (required key (const value) (validated check codec))
+  where
+    check a
+        | a == value = Right a
+        | otherwise = Left ("not the value this rule names for " <> key)
+
+-- | The fields of a part of the record's value.
+focus :: (j -> i) -> RecordCodec i a -> RecordCodec j a
+focus f (RecordCodec w r) = RecordCodec (w . f) r
+
+record :: RecordCodec a a -> Codec a
+record (RecordCodec write (Fields reader)) =
+    Codec (mapTerm . write) $ \term -> do
+        fields <- asRecord term
+        (a, rest) <- reader fields
+        unless (Map.null rest) $
+            failWith ("unknown key " <> T.intercalate ", " (Map.keys rest))
+        Right a
+
+-- | A rule that is one of several maps told apart by a text key.
+union
+    :: Text
+    -> (a -> Term)
+    -> [(Text, Term -> Either DecodeError a)]
+    -> Codec a
+union key enc table =
+    Codec enc $ \term -> do
+        fields <- asRecord term
+        case Map.lookup key fields of
+            Nothing -> failWith ("missing key " <> key)
+            Just tagTerm -> do
+                tag <- inContext key (codecFromTerm textC tagTerm)
+                case lookup tag table of
+                    Nothing -> failWith ("unknown " <> key <> " " <> tag)
+                    Just handler -> handler term
+
+-- | A rule that is a map with one operation name and nothing else.
+operationOnly :: Text -> a -> Codec a
+operationOnly name value =
+    record (value <$ fixed "operation" textC name)
+
+-- ---------------------------------------------------------------------
+-- Shared values
+
+networkC :: Codec Network
+networkC = newtypeC word64C
+
+blockHashC :: Codec BlockHash
+blockHashC = newtypeC (sizedBytes 32)
+
+txIdC :: Codec TxId
+txIdC = newtypeC (sizedBytes 32)
+
+policyIdC :: Codec PolicyId
+policyIdC = newtypeC (sizedBytes 28)
+
+scriptHashC :: Codec ScriptHash
+scriptHashC = newtypeC (sizedBytes 28)
+
+assetNameC :: Codec AssetName
+assetNameC = newtypeC (atMostBytes 32)
+
+addressC :: Codec Address
+addressC = newtypeC bytesC
+
+outputC :: Codec Output
+outputC = newtypeC bytesC
+
+proofC :: Codec Proof
+proofC = newtypeC bytesC
+
+assetC :: Codec Asset
+assetC =
+    record $
+        Asset
+            <$> required "policy" assetPolicy policyIdC
+            <*> required "name" assetName assetNameC
+
+chainPointC :: Codec ChainPoint
+chainPointC =
+    record $
+        ChainPoint
+            <$> required "slot" pointSlot word64C
+            <*> required "block-hash" pointBlockHash blockHashC
+
+txInputC :: Codec TxInput
+txInputC =
+    record $
+        TxInput
+            <$> required "tx-id" inputTxId txIdC
+            <*> required "index" inputIndex word64C
+
+outputEntryC :: Codec OutputEntry
+outputEntryC =
+    record $
+        OutputEntry
+            <$> required "input" entryInput txInputC
+            <*> required "output" entryOutput outputC
+
+materialFields :: RecordCodec TxMaterial TxMaterial
+materialFields =
+    TxMaterial
+        <$> required "body" txBody (newtypeC bytesC)
+        <*> required "witnesses" txWitnesses (newtypeC bytesC)
+        <*> optional "auxiliary" txAuxiliary (newtypeC bytesC)
+        <*> required "valid" txValid boolC
+
+txMaterialC :: Codec TxMaterial
+txMaterialC = record materialFields
+
+historicalTxC :: Codec HistoricalTx
+historicalTxC =
+    record $
+        HistoricalTx
+            <$> focus historicalMaterial materialFields
+            <*> required "spent" historicalSpent (listC outputEntryC)
+            <*> required "references" historicalReferences (listC outputEntryC)
+
+-- ---------------------------------------------------------------------
+-- Session
+
+bindingC :: Codec Binding
+bindingC = Codec enc dec
+  where
+    enc = \case
+        Bound point -> TList [TString "bound", codecToTerm chainPointC point]
+        Unbound -> TList [TString "unbound"]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("bound", [point]) -> Bound <$> codecFromTerm chainPointC point
+            ("unbound", []) -> Right Unbound
+            _ -> failWith ("not a binding: " <> tag)
+
+evidenceKindName :: EvidenceKind -> Text
+evidenceKindName = \case
+    AddressMembership -> "address-membership"
+    AddressCompleteness -> "address-completeness"
+    AssetMembership -> "asset-membership"
+    AssetCompleteness -> "asset-completeness"
+    ProtocolParametersKind -> "protocol-parameters"
+    EraHistoryKind -> "era-history"
+
+treeKindName :: TreeEvidenceKind -> Text
+treeKindName = \case
+    TreeAddressMembership -> "address-membership"
+    TreeAddressCompleteness -> "address-completeness"
+    TreeAssetMembership -> "asset-membership"
+    TreeAssetCompleteness -> "asset-completeness"
+
+profileC :: Codec CapabilityProfile
+profileC =
+    validated check . record $
+        fixed "version" word64C 1
+            *> ( CapabilityProfile
+                    <$> required "binds-points" profileBindsPoints boolC
+                    <*> required
+                        "evidence"
+                        profileEvidence
+                        (listC (enumC evidenceKindName))
+                    <*> required "walks-lineage" profileWalksLineage boolC
+               )
+  where
+    check profile
+        | not (profileBindsPoints profile)
+            && not (null (profileEvidence profile)) =
+            Left "a profile that binds no points lists an evidence kind"
+        | length (nub (profileEvidence profile))
+            /= length (profileEvidence profile) =
+            Left "an evidence kind is listed twice in a profile"
+        | otherwise = Right profile
+
+atC :: Codec AcquireAt
+atC = Codec enc dec
+  where
+    enc = \case
+        AtLatest -> TList [TString "latest"]
+        AtPoint point -> TList [TString "point", codecToTerm chainPointC point]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("latest", []) -> Right AtLatest
+            ("point", [point]) -> AtPoint <$> codecFromTerm chainPointC point
+            _ -> failWith ("not an acquisition point: " <> tag)
+
+-- | The input of the operation that opens a session.
+acquisitionCodec :: Codec Acquisition
+acquisitionCodec =
+    record $
+        fixed "operation" textC "acquire"
+            *> ( Acquisition
+                    <$> required "network" acquireNetwork networkC
+                    <*> required "at" acquireAt atC
+               )
+
+-- | The answer to an acquisition.
+sessionCodec :: Codec Session
+sessionCodec =
+    validated check . record $
+        Session
+            <$> required "session-id" sessionId textC
+            <*> required "network" sessionNetwork networkC
+            <*> required "binding" sessionBinding bindingC
+            <*> required "profile" sessionProfile profileC
+  where
+    check session =
+        case (sessionBinding session, profileBindsPoints (sessionProfile session)) of
+            (Bound _, False) ->
+                Left "a bound session whose profile binds no points"
+            (Unbound, True) ->
+                Left "an unbound session whose profile binds points"
+            _ -> Right session
+
+-- ---------------------------------------------------------------------
+-- Evidence
+
+treeEvidenceC :: Codec TreeEvidence
+treeEvidenceC =
+    record $
+        TreeEvidence
+            <$> required "kind" treeKind (enumC treeKindName)
+            <*> required "partner-root" treePartnerRoot (sizedBytes 32)
+            <*> required "proof" treeProof proofC
+
+protocolParametersEvidenceC :: Codec ProtocolParametersEvidence
+protocolParametersEvidenceC =
+    record $
+        fixed "kind" textC "protocol-parameters"
+            *> ( ProtocolParametersEvidence
+                    <$> required
+                        "proof"
+                        (\(ProtocolParametersEvidence p) -> p)
+                        proofC
+               )
+
+eraHistoryEvidenceC :: Codec EraHistoryEvidence
+eraHistoryEvidenceC =
+    record $
+        fixed "kind" textC "era-history"
+            *> ( EraHistoryEvidence
+                    <$> required "proof" (\(EraHistoryEvidence p) -> p) proofC
+               )
+
+-- ---------------------------------------------------------------------
+-- Requests
+
+outputQueryC :: Codec OutputQuery
+outputQueryC = Codec enc dec
+  where
+    queries = nonEmptyC outputQueryC
+    enc = \case
+        QueryAddress a -> TList [TString "address", codecToTerm addressC a]
+        QueryAsset a -> TList [TString "asset", codecToTerm assetC a]
+        QueryPolicy p -> TList [TString "policy", codecToTerm policyIdC p]
+        QueryInput i -> TList [TString "input", codecToTerm txInputC i]
+        QueryReferenceScript s ->
+            TList [TString "reference-script", codecToTerm scriptHashC s]
+        QueryAnyOf qs -> TList [TString "any-of", codecToTerm queries qs]
+        QueryAllOf qs -> TList [TString "all-of", codecToTerm queries qs]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("address", [a]) -> QueryAddress <$> codecFromTerm addressC a
+            ("asset", [a]) -> QueryAsset <$> codecFromTerm assetC a
+            ("policy", [p]) -> QueryPolicy <$> codecFromTerm policyIdC p
+            ("input", [i]) -> QueryInput <$> codecFromTerm txInputC i
+            ("reference-script", [s]) ->
+                QueryReferenceScript <$> codecFromTerm scriptHashC s
+            ("any-of", [qs]) -> QueryAnyOf <$> codecFromTerm queries qs
+            ("all-of", [qs]) -> QueryAllOf <$> codecFromTerm queries qs
+            _ -> failWith ("not an output query: " <> tag)
+
+outputsRequestCodec :: Codec OutputsRequest
+outputsRequestCodec =
+    record $
+        fixed "operation" textC "outputs"
+            *> (OutputsRequest <$> required "query" outputsQuery outputQueryC)
+
+protocolParametersRequestCodec :: Codec ProtocolParametersRequest
+protocolParametersRequestCodec =
+    operationOnly "protocol-parameters" ProtocolParametersRequest
+
+tipRequestCodec :: Codec TipRequest
+tipRequestCodec = operationOnly "tip" TipRequest
+
+networkTimeRequestCodec :: Codec NetworkTimeRequest
+networkTimeRequestCodec = operationOnly "network-time" NetworkTimeRequest
+
+servedNetworkRequestCodec :: Codec ServedNetworkRequest
+servedNetworkRequestCodec =
+    operationOnly "served-network" ServedNetworkRequest
+
+scriptRegisteredRequestCodec :: Codec ScriptRegisteredRequest
+scriptRegisteredRequestCodec =
+    record $
+        fixed "operation" textC "script-registered"
+            *> ( ScriptRegisteredRequest
+                    <$> required "script" scriptRegisteredScript scriptHashC
+               )
+
+mintRecordRequestCodec :: Codec MintRecordRequest
+mintRecordRequestCodec =
+    record $
+        fixed "operation" textC "mint-record"
+            *> (MintRecordRequest <$> required "asset" mintRecordAsset assetC)
+
+historyRequestCodec :: Codec HistoryRequest
+historyRequestCodec =
+    record $
+        fixed "operation" textC "history"
+            *> ( HistoryRequest
+                    <$> required "asset" historyAsset assetC
+                    <*> optional "from-height" historyFromHeight word64C
+                    <*> optional "through-height" historyThroughHeight word64C
+               )
+
+inclusionRequestCodec :: Codec InclusionRequest
+inclusionRequestCodec =
+    record $
+        fixed "operation" textC "inclusion"
+            *> ( InclusionRequest
+                    <$> required "tx-ids" inclusionTxIds (nonEmptyC txIdC)
+               )
+
+transactionsRequestCodec :: Codec TransactionsRequest
+transactionsRequestCodec =
+    record $
+        fixed "operation" textC "transactions"
+            *> ( TransactionsRequest
+                    <$> required "tx-ids" transactionsTxIds (nonEmptyC txIdC)
+               )
+
+lineageRequestCodec :: Codec LineageRequest
+lineageRequestCodec =
+    record $
+        fixed "operation" textC "lineage"
+            *> ( LineageRequest
+                    <$> required "from" lineageFrom txInputC
+                    <*> required "frontier" lineageFrontier (listC txIdC)
+               )
+
+-- | The input of any operation, acquisition included.
+requestCodec :: Codec Request
+requestCodec = union "operation" enc table
+  where
+    enc = \case
+        RequestAcquire x -> codecToTerm acquisitionCodec x
+        RequestOutputs x -> codecToTerm outputsRequestCodec x
+        RequestProtocolParameters x ->
+            codecToTerm protocolParametersRequestCodec x
+        RequestTip x -> codecToTerm tipRequestCodec x
+        RequestNetworkTime x -> codecToTerm networkTimeRequestCodec x
+        RequestServedNetwork x -> codecToTerm servedNetworkRequestCodec x
+        RequestScriptRegistered x ->
+            codecToTerm scriptRegisteredRequestCodec x
+        RequestMintRecord x -> codecToTerm mintRecordRequestCodec x
+        RequestHistory x -> codecToTerm historyRequestCodec x
+        RequestInclusion x -> codecToTerm inclusionRequestCodec x
+        RequestTransactions x -> codecToTerm transactionsRequestCodec x
+        RequestLineage x -> codecToTerm lineageRequestCodec x
+    table =
+        [ ("acquire", alternativeOf RequestAcquire acquisitionCodec)
+        , ("outputs", alternativeOf RequestOutputs outputsRequestCodec)
+        ,
+            ( "protocol-parameters"
+            , alternativeOf
+                RequestProtocolParameters
+                protocolParametersRequestCodec
+            )
+        , ("tip", alternativeOf RequestTip tipRequestCodec)
+        ,
+            ( "network-time"
+            , alternativeOf RequestNetworkTime networkTimeRequestCodec
+            )
+        ,
+            ( "served-network"
+            , alternativeOf RequestServedNetwork servedNetworkRequestCodec
+            )
+        ,
+            ( "script-registered"
+            , alternativeOf RequestScriptRegistered scriptRegisteredRequestCodec
+            )
+        ,
+            ( "mint-record"
+            , alternativeOf RequestMintRecord mintRecordRequestCodec
+            )
+        , ("history", alternativeOf RequestHistory historyRequestCodec)
+        , ("inclusion", alternativeOf RequestInclusion inclusionRequestCodec)
+        ,
+            ( "transactions"
+            , alternativeOf RequestTransactions transactionsRequestCodec
+            )
+        , ("lineage", alternativeOf RequestLineage lineageRequestCodec)
+        ]
+
+alternativeOf
+    :: (a -> b) -> Codec a -> Term -> Either DecodeError b
+alternativeOf wrap codec = fmap wrap . codecFromTerm codec
+
+-- ---------------------------------------------------------------------
+-- Answers
+
+-- | An answer: the operation, the session, the value and a witness.
+answerRecord
+    :: Text
+    -> Codec v
+    -> RecordCodec w w
+    -> Codec (OperationAnswer v w)
+answerRecord operation valueCodec witnessFields =
+    record $
+        fixed "operation" textC operation
+            *> ( OperationAnswer
+                    <$> required "session-id" answerSession textC
+                    <*> required "value" answerValue valueCodec
+                    <*> focus answerWitness witnessFields
+               )
+
+-- | An answer that admits a witness of the given kind of evidence.
+witnessed
+    :: Codec e
+    -> RecordCodec (Maybe (NonEmpty e)) (Maybe (NonEmpty e))
+witnessed evidence = optional "witness" id (nonEmptyC evidence)
+
+-- | An answer that admits no witness: the key is an unknown key.
+unwitnessed :: RecordCodec () ()
+unwitnessed = pure ()
+
+outputsAnswerCodec :: Codec OutputsAnswer
+outputsAnswerCodec =
+    answerRecord "outputs" (listC outputEntryC) (witnessed treeEvidenceC)
+
+protocolParametersAnswerCodec :: Codec ProtocolParametersAnswer
+protocolParametersAnswerCodec =
+    answerRecord
+        "protocol-parameters"
+        protocolParametersC
+        (witnessed protocolParametersEvidenceC)
+
+tipValueC :: Codec TipValue
+tipValueC =
+    record $
+        TipValue
+            <$> required "slot" tipSlot word64C
+            <*> required "block-hash" tipBlockHash blockHashC
+            <*> required "height" tipHeight word64C
+            <*> required "block-time" tipBlockTime word64C
+
+tipAnswerCodec :: Codec TipAnswer
+tipAnswerCodec = answerRecord "tip" tipValueC unwitnessed
+
+eraBoundC :: Codec EraBound
+eraBoundC =
+    record $
+        EraBound
+            <$> required "time" boundTime word64C
+            <*> required "slot" boundSlot word64C
+            <*> required "epoch" boundEpoch word64C
+
+eraSummaryC :: Codec EraSummary
+eraSummaryC =
+    record $
+        EraSummary
+            <$> required "start" eraStart eraBoundC
+            <*> required "end" eraEnd (nullable eraBoundC)
+            <*> required "epoch-size" eraEpochSize word64C
+            <*> required "slot-length" eraSlotLength word64C
+            <*> required "safe-zone" eraSafeZone word64C
+
+networkTimeC :: Codec NetworkTime
+networkTimeC =
+    record $
+        NetworkTime
+            <$> required "system-start" systemStart word64C
+            <*> required "eras" systemEras (nonEmptyC eraSummaryC)
+
+networkTimeAnswerCodec :: Codec NetworkTimeAnswer
+networkTimeAnswerCodec =
+    answerRecord
+        "network-time"
+        networkTimeC
+        (witnessed eraHistoryEvidenceC)
+
+servedNetworkAnswerCodec :: Codec ServedNetworkAnswer
+servedNetworkAnswerCodec = answerRecord "served-network" networkC unwitnessed
+
+scriptRegisteredAnswerCodec :: Codec ScriptRegisteredAnswer
+scriptRegisteredAnswerCodec =
+    answerRecord "script-registered" boolC unwitnessed
+
+mintRecordC :: Codec MintRecord
+mintRecordC =
+    record $
+        MintRecord
+            <$> required "mint-tx" mintTx txIdC
+            <*> required "spent" mintSpent (listC txInputC)
+            <*> required "supply" mintSupply word64C
+
+mintRecordAnswerCodec :: Codec MintRecordAnswer
+mintRecordAnswerCodec =
+    answerRecord "mint-record" (nullable mintRecordC) unwitnessed
+
+historyBlockC :: Codec HistoryBlock
+historyBlockC =
+    record $
+        HistoryBlock
+            <$> required "height" blockHeight word64C
+            <*> required "point" blockPoint chainPointC
+            <*> required
+                "transactions"
+                blockTransactions
+                (nonEmptyC historicalTxC)
+
+historyAnswerCodec :: Codec HistoryAnswer
+historyAnswerCodec =
+    answerRecord "history" (listC historyBlockC) unwitnessed
+
+inclusionResultC :: Codec InclusionResult
+inclusionResultC = Codec enc dec
+  where
+    enc = \case
+        Included point confirmations ->
+            TList
+                [ TString "included"
+                , codecToTerm chainPointC point
+                , codecToTerm word64C confirmations
+                ]
+        NotFound -> TList [TString "not-found"]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("included", [point, confirmations]) ->
+                Included
+                    <$> codecFromTerm chainPointC point
+                    <*> codecFromTerm word64C confirmations
+            ("not-found", []) -> Right NotFound
+            _ -> failWith ("not an inclusion result: " <> tag)
+
+inclusionAnswerCodec :: Codec InclusionAnswer
+inclusionAnswerCodec =
+    answerRecord "inclusion" (nonEmptyC inclusionResultC) unwitnessed
+
+transactionsAnswerCodec :: Codec TransactionsAnswer
+transactionsAnswerCodec =
+    answerRecord "transactions" (nonEmptyC txMaterialC) unwitnessed
+
+lineageAnswerCodec :: Codec LineageAnswer
+lineageAnswerCodec =
+    answerRecord "lineage" (listC txMaterialC) unwitnessed
+
+-- | The answer of any operation but the acquisition.
+answerCodec :: Codec Answer
+answerCodec = union "operation" enc table
+  where
+    enc = \case
+        AnswerOutputs x -> codecToTerm outputsAnswerCodec x
+        AnswerProtocolParameters x ->
+            codecToTerm protocolParametersAnswerCodec x
+        AnswerTip x -> codecToTerm tipAnswerCodec x
+        AnswerNetworkTime x -> codecToTerm networkTimeAnswerCodec x
+        AnswerServedNetwork x -> codecToTerm servedNetworkAnswerCodec x
+        AnswerScriptRegistered x -> codecToTerm scriptRegisteredAnswerCodec x
+        AnswerMintRecord x -> codecToTerm mintRecordAnswerCodec x
+        AnswerHistory x -> codecToTerm historyAnswerCodec x
+        AnswerInclusion x -> codecToTerm inclusionAnswerCodec x
+        AnswerTransactions x -> codecToTerm transactionsAnswerCodec x
+        AnswerLineage x -> codecToTerm lineageAnswerCodec x
+    table =
+        [ ("outputs", alternativeOf AnswerOutputs outputsAnswerCodec)
+        ,
+            ( "protocol-parameters"
+            , alternativeOf
+                AnswerProtocolParameters
+                protocolParametersAnswerCodec
+            )
+        , ("tip", alternativeOf AnswerTip tipAnswerCodec)
+        ,
+            ( "network-time"
+            , alternativeOf AnswerNetworkTime networkTimeAnswerCodec
+            )
+        ,
+            ( "served-network"
+            , alternativeOf AnswerServedNetwork servedNetworkAnswerCodec
+            )
+        ,
+            ( "script-registered"
+            , alternativeOf AnswerScriptRegistered scriptRegisteredAnswerCodec
+            )
+        , ("mint-record", alternativeOf AnswerMintRecord mintRecordAnswerCodec)
+        , ("history", alternativeOf AnswerHistory historyAnswerCodec)
+        , ("inclusion", alternativeOf AnswerInclusion inclusionAnswerCodec)
+        ,
+            ( "transactions"
+            , alternativeOf AnswerTransactions transactionsAnswerCodec
+            )
+        , ("lineage", alternativeOf AnswerLineage lineageAnswerCodec)
+        ]
+
+-- ---------------------------------------------------------------------
+-- Protocol parameters
+
+-- | A numerator over a denominator from 1 up.
+ratioC :: Codec Ratio
+ratioC =
+    record $
+        Ratio
+            <$> required "numerator" ratioNumerator word64C
+            <*> required "denominator" ratioDenominator denominatorC
+  where
+    denominatorC =
+        imap
+            fromInteger
+            toInteger
+            (integerWithin 1 (toInteger (maxBound :: Word64)))
+
+-- | A ratio whose numerator is not above its denominator.
+unitIntervalC :: Codec Ratio
+unitIntervalC = validated check ratioC
+  where
+    check ratio
+        | ratioNumerator ratio <= ratioDenominator ratio = Right ratio
+        | otherwise = Left "a unit interval above one"
+
+exUnitsC :: Codec ExUnits
+exUnitsC =
+    record $
+        ExUnits
+            <$> required "mem" exMem int63C
+            <*> required "steps" exSteps int63C
+  where
+    int63C = upTo (toInteger (maxBound :: Int64))
+
+costModelsC :: Codec CostModels
+costModelsC =
+    record $
+        CostModels
+            <$> required "plutus-v1" costPlutusV1 (listC int64C)
+            <*> required "plutus-v2" costPlutusV2 (listC int64C)
+            <*> required "plutus-v3" costPlutusV3 (listC int64C)
+
+poolThresholdsC :: Codec PoolVotingThresholds
+poolThresholdsC =
+    record $
+        PoolVotingThresholds
+            <$> required
+                "motion-no-confidence"
+                poolMotionNoConfidence
+                unitIntervalC
+            <*> required "committee-normal" poolCommitteeNormal unitIntervalC
+            <*> required
+                "committee-no-confidence"
+                poolCommitteeNoConfidence
+                unitIntervalC
+            <*> required
+                "hard-fork-initiation"
+                poolHardForkInitiation
+                unitIntervalC
+            <*> required
+                "security-relevant-parameter"
+                poolSecurityRelevantParameter
+                unitIntervalC
+
+drepThresholdsC :: Codec DrepVotingThresholds
+drepThresholdsC =
+    record $
+        DrepVotingThresholds
+            <$> required
+                "motion-no-confidence"
+                drepMotionNoConfidence
+                unitIntervalC
+            <*> required "committee-normal" drepCommitteeNormal unitIntervalC
+            <*> required
+                "committee-no-confidence"
+                drepCommitteeNoConfidence
+                unitIntervalC
+            <*> required
+                "update-constitution"
+                drepUpdateConstitution
+                unitIntervalC
+            <*> required
+                "hard-fork-initiation"
+                drepHardForkInitiation
+                unitIntervalC
+            <*> required "pp-network-group" drepPpNetworkGroup unitIntervalC
+            <*> required "pp-economic-group" drepPpEconomicGroup unitIntervalC
+            <*> required
+                "pp-technical-group"
+                drepPpTechnicalGroup
+                unitIntervalC
+            <*> required
+                "pp-governance-group"
+                drepPpGovernanceGroup
+                unitIntervalC
+            <*> required
+                "treasury-withdrawal"
+                drepTreasuryWithdrawal
+                unitIntervalC
+
+executionPricesC :: Codec ExecutionPrices
+executionPricesC =
+    record $
+        ExecutionPrices
+            <$> required "mem" priceMem ratioC
+            <*> required "steps" priceSteps ratioC
+
+protocolVersionC :: Codec ProtocolVersion
+protocolVersionC =
+    record $
+        ProtocolVersion
+            <$> required "major" versionMajor (upTo 12)
+            <*> required "minor" versionMinor word32C
+
+protocolParametersC :: Codec ProtocolParameters
+protocolParametersC =
+    record $
+        ProtocolParameters
+            <$> required "min-fee-a" ppMinFeeA word64C
+            <*> required "min-fee-b" ppMinFeeB word64C
+            <*> required "max-block-body-size" ppMaxBlockBodySize word32C
+            <*> required "max-tx-size" ppMaxTxSize word32C
+            <*> required "max-block-header-size" ppMaxBlockHeaderSize word16C
+            <*> required "key-deposit" ppKeyDeposit word64C
+            <*> required "pool-deposit" ppPoolDeposit word64C
+            <*> required "max-epoch" ppMaxEpoch word32C
+            <*> required "n-opt" ppNOpt word16C
+            <*> required "pool-pledge-influence" ppPoolPledgeInfluence ratioC
+            <*> required "expansion-rate" ppExpansionRate unitIntervalC
+            <*> required
+                "treasury-growth-rate"
+                ppTreasuryGrowthRate
+                unitIntervalC
+            <*> required "min-pool-cost" ppMinPoolCost word64C
+            <*> required "coins-per-utxo-byte" ppCoinsPerUtxoByte word64C
+            <*> required "cost-models" ppCostModels costModelsC
+            <*> required "execution-prices" ppExecutionPrices executionPricesC
+            <*> required "max-tx-ex-units" ppMaxTxExUnits exUnitsC
+            <*> required "max-block-ex-units" ppMaxBlockExUnits exUnitsC
+            <*> required "max-value-size" ppMaxValueSize word32C
+            <*> required
+                "collateral-percentage"
+                ppCollateralPercentage
+                word16C
+            <*> required
+                "max-collateral-inputs"
+                ppMaxCollateralInputs
+                word16C
+            <*> required
+                "pool-voting-thresholds"
+                ppPoolVotingThresholds
+                poolThresholdsC
+            <*> required
+                "drep-voting-thresholds"
+                ppDrepVotingThresholds
+                drepThresholdsC
+            <*> required "min-committee-size" ppMinCommitteeSize word16C
+            <*> required "committee-term-limit" ppCommitteeTermLimit word32C
+            <*> required
+                "gov-action-validity-period"
+                ppGovActionValidityPeriod
+                word32C
+            <*> required "gov-action-deposit" ppGovActionDeposit word64C
+            <*> required "drep-deposit" ppDrepDeposit word64C
+            <*> required
+                "drep-inactivity-period"
+                ppDrepInactivityPeriod
+                word32C
+            <*> required
+                "min-fee-ref-script-cost-per-byte"
+                ppMinFeeRefScriptCostPerByte
+                ratioC
+            <*> required "protocol-version" ppProtocolVersion protocolVersionC
+
+-- ---------------------------------------------------------------------
+-- Refusals
+
+operationNameText :: OperationName -> Text
+operationNameText = \case
+    OperationOutputs -> "outputs"
+    OperationProtocolParameters -> "protocol-parameters"
+    OperationTip -> "tip"
+    OperationNetworkTime -> "network-time"
+    OperationServedNetwork -> "served-network"
+    OperationScriptRegistered -> "script-registered"
+    OperationMintRecord -> "mint-record"
+    OperationHistory -> "history"
+    OperationInclusion -> "inclusion"
+    OperationTransactions -> "transactions"
+    OperationLineage -> "lineage"
+
+unavailablePointRefusalCodec :: Codec UnavailablePointRefusal
+unavailablePointRefusalCodec =
+    record $
+        fixed "refusal" textC "unavailable-point"
+            *> ( UnavailablePointRefusal
+                    <$> required "network" unavailableNetwork networkC
+                    <*> required "point" unavailablePoint chainPointC
+               )
+
+sessionEndedRefusalCodec :: Codec SessionEndedRefusal
+sessionEndedRefusalCodec =
+    record $
+        fixed "refusal" textC "session-ended"
+            *> ( SessionEndedRefusal
+                    <$> required "session-id" endedSessionId textC
+               )
+
+wrongNetworkRefusalCodec :: Codec WrongNetworkRefusal
+wrongNetworkRefusalCodec =
+    record $
+        fixed "refusal" textC "wrong-network"
+            *> ( WrongNetworkRefusal
+                    <$> required "asked" wrongAsked networkC
+                    <*> required "served" wrongServed networkC
+               )
+
+notCoveredRefusalCodec :: Codec NotCoveredRefusal
+notCoveredRefusalCodec =
+    record $
+        fixed "refusal" textC "not-covered"
+            *> ( NotCoveredRefusal
+                    <$> required
+                        "operation"
+                        notCoveredOperation
+                        (enumC operationNameText)
+               )
+
+unavailableRefusalCodec :: Codec UnavailableRefusal
+unavailableRefusalCodec =
+    record $
+        fixed "refusal" textC "unavailable"
+            *> ( UnavailableRefusal
+                    <$> required "reason" unavailableReason textC
+               )
+
+-- | The five provider refusals.
+refusalCodec :: Codec Refusal
+refusalCodec = union "refusal" enc table
+  where
+    enc = \case
+        RefuseUnavailablePoint x ->
+            codecToTerm unavailablePointRefusalCodec x
+        RefuseSessionEnded x -> codecToTerm sessionEndedRefusalCodec x
+        RefuseWrongNetwork x -> codecToTerm wrongNetworkRefusalCodec x
+        RefuseNotCovered x -> codecToTerm notCoveredRefusalCodec x
+        RefuseUnavailable x -> codecToTerm unavailableRefusalCodec x
+    table =
+        [
+            ( "unavailable-point"
+            , alternativeOf RefuseUnavailablePoint unavailablePointRefusalCodec
+            )
+        ,
+            ( "session-ended"
+            , alternativeOf RefuseSessionEnded sessionEndedRefusalCodec
+            )
+        ,
+            ( "wrong-network"
+            , alternativeOf RefuseWrongNetwork wrongNetworkRefusalCodec
+            )
+        ,
+            ( "not-covered"
+            , alternativeOf RefuseNotCovered notCoveredRefusalCodec
+            )
+        ,
+            ( "unavailable"
+            , alternativeOf RefuseUnavailable unavailableRefusalCodec
+            )
+        ]
+
+-- ---------------------------------------------------------------------
+-- Objects by rule name
 
 -- | A decoded object of any rule.
 data AnyObject = forall a. AnyObject (Codec a) (Received a)
+
+type RuleDecoder = ByteString -> Either DecodeError AnyObject
+
+rule :: Codec a -> RuleDecoder
+rule codec = fmap (AnyObject codec) . decode codec
+
+rules :: Map Text RuleDecoder
+rules =
+    Map.fromList
+        [ ("request", rule requestCodec)
+        , ("session", rule sessionCodec)
+        , ("answer", rule answerCodec)
+        , ("refusal", rule refusalCodec)
+        , ("acquisition", rule acquisitionCodec)
+        , ("outputs-request", rule outputsRequestCodec)
+        , ("protocol-parameters-request", rule protocolParametersRequestCodec)
+        , ("tip-request", rule tipRequestCodec)
+        , ("network-time-request", rule networkTimeRequestCodec)
+        , ("served-network-request", rule servedNetworkRequestCodec)
+        , ("script-registered-request", rule scriptRegisteredRequestCodec)
+        , ("mint-record-request", rule mintRecordRequestCodec)
+        , ("history-request", rule historyRequestCodec)
+        , ("inclusion-request", rule inclusionRequestCodec)
+        , ("transactions-request", rule transactionsRequestCodec)
+        , ("lineage-request", rule lineageRequestCodec)
+        , ("outputs-answer", rule outputsAnswerCodec)
+        , ("protocol-parameters-answer", rule protocolParametersAnswerCodec)
+        , ("tip-answer", rule tipAnswerCodec)
+        , ("network-time-answer", rule networkTimeAnswerCodec)
+        , ("served-network-answer", rule servedNetworkAnswerCodec)
+        , ("script-registered-answer", rule scriptRegisteredAnswerCodec)
+        , ("mint-record-answer", rule mintRecordAnswerCodec)
+        , ("history-answer", rule historyAnswerCodec)
+        , ("inclusion-answer", rule inclusionAnswerCodec)
+        , ("transactions-answer", rule transactionsAnswerCodec)
+        , ("lineage-answer", rule lineageAnswerCodec)
+        , ("unavailable-point-refusal", rule unavailablePointRefusalCodec)
+        , ("session-ended-refusal", rule sessionEndedRefusalCodec)
+        , ("wrong-network-refusal", rule wrongNetworkRefusalCodec)
+        , ("not-covered-refusal", rule notCoveredRefusalCodec)
+        , ("unavailable-refusal", rule unavailableRefusalCodec)
+        ]
 
 -- | The rules of the format a decoder can be asked for by name.
 ruleNames :: [Text]
 ruleNames = Map.keys rules
 
-type RuleDecoder = ByteString -> Either DecodeError AnyObject
-
-rules :: Map Text RuleDecoder
-rules =
-    Map.fromList
-        [ (name, const (Left (DecodeError "decoding is not implemented")))
-        | name <-
-            [ "request"
-            , "session"
-            , "answer"
-            , "refusal"
-            , "acquisition"
-            , "outputs-request"
-            , "protocol-parameters-request"
-            , "tip-request"
-            , "network-time-request"
-            , "served-network-request"
-            , "script-registered-request"
-            , "mint-record-request"
-            , "history-request"
-            , "inclusion-request"
-            , "transactions-request"
-            , "lineage-request"
-            , "outputs-answer"
-            , "protocol-parameters-answer"
-            , "tip-answer"
-            , "network-time-answer"
-            , "served-network-answer"
-            , "script-registered-answer"
-            , "mint-record-answer"
-            , "history-answer"
-            , "inclusion-answer"
-            , "transactions-answer"
-            , "lineage-answer"
-            , "unavailable-point-refusal"
-            , "session-ended-refusal"
-            , "wrong-network-refusal"
-            , "not-covered-refusal"
-            , "unavailable-refusal"
-            ]
-        ]
-
 -- | The decoder of a rule by its name in the CDDL.
-decodeByRule :: Text -> Maybe RuleDecoder
+decodeByRule
+    :: Text -> Maybe (ByteString -> Either DecodeError AnyObject)
 decodeByRule name = Map.lookup name rules
 
 -- | The deterministic encoding of the object of any rule.

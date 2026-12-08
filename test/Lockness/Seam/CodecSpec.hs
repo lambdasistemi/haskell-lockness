@@ -312,6 +312,20 @@ beyondCddl =
             (const (ratioTerm 2 1))
         )
     ,
+        ( "a zero denominator in the pledge influence"
+        , "valid/answer-protocol-parameters.cbor"
+        , editAt
+            ["value", "pool-pledge-influence", "denominator"]
+            (const (TInt 0))
+        )
+    ,
+        ( "a zero denominator in an execution price"
+        , "valid/answer-protocol-parameters.cbor"
+        , editAt
+            ["value", "execution-prices", "mem", "denominator"]
+            (const (TInt 0))
+        )
+    ,
         ( "a map with a key twice"
         , "valid/request-tip.cbor"
         , duplicateFirstKey
