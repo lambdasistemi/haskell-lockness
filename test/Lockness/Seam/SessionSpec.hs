@@ -13,6 +13,7 @@ import Control.Exception
     , try
     )
 import Control.Monad (forM_, void)
+import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
@@ -39,6 +40,7 @@ spec = describe "Lockness.Seam.Session" $ do
         describe "snapshot" (withFixtures loaded snapshot)
         describe "evidence" (withFixtures loaded evidence)
         describe "acquisition" (withFixtures loaded acquisition)
+        describe "named point" (withFixtures loaded namedPoint)
     describe "rules" (withFixtures loaded rules)
     describe "release" (withFixtures loaded release)
 
@@ -60,12 +62,21 @@ data Seen a = Seen
 -- | Open a session on a script with a requirement given as data.
 opening
     :: Script -> Bool -> [EvidenceKind] -> IO (Seen (Maybe ChainPoint))
-opening script needsSnapshot kinds = do
+opening = openingAt acquireLatest
+
+-- | The same, for an acquisition.
+openingAt
+    :: Acquisition
+    -> Script
+    -> Bool
+    -> [EvidenceKind]
+    -> IO (Seen (Maybe ChainPoint))
+openingAt asked script needsSnapshot kinds = do
     p <- memory script
     ran <- newIORef False
     outcome <- case someRequirement needsSnapshot kinds of
         SomeRequirement requirement ->
-            openSession requirement (memoryProvider p) acquireLatest $ \seam -> do
+            openSession requirement (memoryProvider p) asked $ \seam -> do
                 writeIORef ran True
                 pure (seamPoint seam)
     Seen outcome
@@ -516,3 +527,53 @@ release fixtures = do
     needSnapshot' provider =
         openSession needSnapshot provider acquireLatest (\_ -> pure ())
             >>= evaluate
+
+-- ---------------------------------------------------------------------
+-- The point asked is the point bound
+
+namedPoint :: Fixtures -> Spec
+namedPoint fixtures = do
+    let asked = fixturePoint fixtures
+        other = asked{pointSlot = pointSlot asked + 1}
+        at point =
+            Acquisition
+                { acquireNetwork = Network 42
+                , acquireAt = AtPoint point
+                }
+        script = scriptFor fixtures
+        bound = fixtureBound fixtures
+        refusedAt point session = do
+            seen <- openingAt (at point) (script session) False []
+            seenRan seen `shouldBe` False
+            seenAcquisitions seen `shouldBe` [at point]
+            seenRequests seen `shouldBe` []
+            seenReleases seen `shouldBe` 1
+            pure (seenOutcome seen)
+    it "a session bound at the point asked opens" $ do
+        seen <- openingAt (at asked) (script bound) True []
+        seenOutcome seen `shouldBe` Right (Just asked)
+        seenRan seen `shouldBe` True
+    it "a session bound at another point is refused" $ do
+        outcome <- refusedAt asked bound{sessionBinding = Bound other}
+        outcome `shouldBe` Left (AcquiredElsewhere asked (Bound other))
+    it "a session bound at another block of the slot is refused" $ do
+        let block = BlockHash (BS.replicate 32 0)
+            sameSlot = asked{pointBlockHash = block}
+        outcome <- refusedAt asked bound{sessionBinding = Bound sameSlot}
+        outcome `shouldBe` Left (AcquiredElsewhere asked (Bound sameSlot))
+    it "an unbound session for a named point is refused" $ do
+        outcome <- refusedAt asked (fixtureLayerZero fixtures)
+        outcome `shouldBe` Left (AcquiredElsewhere asked Unbound)
+    it "a refusal for the requirement does not hide the point refusal" $ do
+        seen <-
+            openingAt
+                (at asked)
+                (script (fixtureLayerZero fixtures))
+                True
+                []
+        seenOutcome seen `shouldBe` Left (AcquiredElsewhere asked Unbound)
+    it "latest opens at whatever the declaration binds" $ do
+        boundSeen <- opening (script bound) False []
+        unboundSeen <- opening (script (fixtureLayerZero fixtures)) False []
+        seenOutcome boundSeen `shouldBe` Right (Just asked)
+        seenOutcome unboundSeen `shouldBe` Right Nothing

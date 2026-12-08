@@ -86,7 +86,9 @@ import Lockness.Seam.Capability
     , satisfy
     )
 import Lockness.Seam.Objects
-    ( Acquisition (..)
+    ( AcquireAt (..)
+    , Acquisition (..)
+    , Binding (..)
     , CapabilityProfile (..)
     , ChainPoint
     , EraHistoryEvidence
@@ -139,6 +141,10 @@ data OpenRefusal
       MissingCapabilities (NonEmpty Capability)
     | -- | the provider's declaration contradicts itself
       InvalidDeclaration DeclarationFault
+    | {- | the acquisition asked for a named point and the session is not bound
+      there: the point asked and the binding of the session
+      -}
+      AcquiredElsewhere ChainPoint Binding
     deriving stock (Eq, Show)
 
 -- | Why a read has no answer.
@@ -252,11 +258,14 @@ openSession requirement provider acquisition use = do
         Left refusal -> pure (Left (RefusedAcquisition refusal))
         Right (session, exchange) -> case reflectSession session of
             Left fault -> pure (Left (InvalidDeclaration fault))
-            Right (Declaration profile bound) -> case profile of
-                SUnbound ->
-                    decide SFalse noKinds profile bound session exchange ended
-                SBound kinds ->
-                    decide STrue kinds profile bound session exchange ended
+            Right (Declaration profile bound)
+                | Just elsewhere <- boundElsewhere acquisition session ->
+                    pure (Left elsewhere)
+                | otherwise -> case profile of
+                    SUnbound ->
+                        decide SFalse noKinds profile bound session exchange ended
+                    SBound kinds ->
+                        decide STrue kinds profile bound session exchange ended
   where
     release ended = \case
         Left _ -> pure ()
@@ -421,3 +430,15 @@ evidenced profile kindOf answer = do
             (Left (UndeclaredEvidence (kindOf e)))
             Right
             (declare profile (kindOf e) e)
+
+{- | An acquisition at a named point is answered by a session bound at
+exactly that point: another point, another block of the slot, or no
+binding at all is a session that is not the one asked for.
+-}
+boundElsewhere :: Acquisition -> Session -> Maybe OpenRefusal
+boundElsewhere Acquisition{acquireAt} Session{sessionBinding} =
+    case acquireAt of
+        AtLatest -> Nothing
+        AtPoint asked
+            | sessionBinding == Bound asked -> Nothing
+            | otherwise -> Just (AcquiredElsewhere asked sessionBinding)
