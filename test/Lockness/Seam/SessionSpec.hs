@@ -595,6 +595,46 @@ release fixtures = do
                     )
             releases p >>= (`shouldBe` 1)
     it
+        "an exception delivered while the scope waits for a read still releases the session once"
+        $ do
+            entered <- newEmptyMVar
+            unblock <- newEmptyMVar
+            done <- newEmptyMVar
+            result <- newEmptyMVar
+            p <-
+                memory
+                    script
+                        { scriptDuring = putMVar entered () >> takeMVar unblock
+                        }
+            opener <-
+                forkIO $
+                    void
+                        ( openSession needNothing (memoryProvider p) acquireLatest $ \seam -> do
+                            _ <- forkIO (ask seam tipRequest >>= putMVar result)
+                            takeMVar entered
+                        )
+                        `finally` putMVar done ()
+            -- the read is inside the provider and the scope is waiting for it
+            threadDelay 100000
+            throwTo opener ThreadKilled
+            within (takeMVar done)
+            releases p >>= (`shouldBe` 1)
+            events p
+                >>= (`shouldBe` [Acquired, Requested (Just OperationTip), Released])
+            -- the read that was inside the provider still returns
+            putMVar unblock ()
+            read' <- within (takeMVar result)
+            isRight read' `shouldBe` True
+            events p
+                >>= ( `shouldBe`
+                        [ Acquired
+                        , Requested (Just OperationTip)
+                        , Released
+                        , Answered (Just OperationTip)
+                        ]
+                    )
+            releases p >>= (`shouldBe` 1)
+    it
         "a read that starts after the scope has ended is refused and never reaches the exchange"
         $ do
             gate <- newEmptyMVar

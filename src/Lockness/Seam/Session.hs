@@ -71,7 +71,7 @@ import Control.Concurrent.STM
     , retry
     , writeTVar
     )
-import Control.Exception (bracket)
+import Control.Exception (bracket, finally)
 import Control.Monad (when)
 import Crypto.Hash (Blake2b_256, Digest, digestFromByteString, hash)
 import Data.List.NonEmpty (NonEmpty)
@@ -287,9 +287,10 @@ openSession requirement provider acquisition use = do
   where
     release ended = \case
         Left _ -> pure ()
-        Right (_, exchange) -> do
-            endScope ended
-            exchangeRelease exchange
+        -- the wait for the reads in flight can be interrupted: the session
+        -- is released whichever way it ends
+        Right (_, exchange) ->
+            endScope ended `finally` exchangeRelease exchange
     decide
         :: SBool b
         -> SKinds ks
