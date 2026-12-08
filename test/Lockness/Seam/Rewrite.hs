@@ -13,6 +13,8 @@ content of every byte string and text string is untouched.
 -}
 module Lockness.Seam.Rewrite
     ( rewrite
+    , bignumForms
+    , taggedForms
     ) where
 
 import Codec.CBOR.Term (Term (..))
@@ -154,3 +156,61 @@ encodeHead major width n = case width of
     _ -> BS.pack ((major * 32 .|. 27) : be 8)
   where
     be k = [fromIntegral (n `shiftR` (8 * i)) | i <- [k - 1, k - 2 .. 0]]
+
+{- | Every term that is the given one with one integer written as a
+bignum: tag 2 or 3 and a byte string. The CDDL integer types are the CBOR
+major types 0 and 1, so none of these is an object of the format, whatever
+the integer's value.
+-}
+bignumForms :: Term -> [Term]
+bignumForms = \case
+    TInt n -> [bignum (toInteger n)]
+    TInteger n -> [bignum n]
+    TList xs -> [TList xs' | xs' <- inEach bignumForms xs]
+    TListI xs -> [TListI xs' | xs' <- inEach bignumForms xs]
+    TMap kvs -> [TMap kvs' | kvs' <- pairsIn bignumForms kvs]
+    TMapI kvs -> [TMapI kvs' | kvs' <- pairsIn bignumForms kvs]
+    _ -> []
+  where
+    bignum n
+        | n >= 0 = TTagged 2 (TBytes (magnitude n))
+        | otherwise = TTagged 3 (TBytes (magnitude (-1 - n)))
+    magnitude = BS.pack . reverse . unroll
+    unroll 0 = []
+    unroll n = fromIntegral (n `mod` 256) : unroll (n `div` 256)
+
+{- | Every term that is the given one with one of its parts (itself, an
+element, a key or a value) under a tag the format does not use.
+-}
+taggedForms :: Term -> [Term]
+taggedForms term = TTagged 55799 term : inside term
+  where
+    inside = \case
+        TList xs -> [TList xs' | xs' <- inEach taggedForms xs]
+        TListI xs -> [TListI xs' | xs' <- inEach taggedForms xs]
+        TMap kvs -> [TMap kvs' | kvs' <- pairsIn taggedForms kvs]
+        TMapI kvs -> [TMapI kvs' | kvs' <- pairsIn taggedForms kvs]
+        _ -> []
+
+-- | The lists that differ from the given one in one element.
+inEach :: (a -> [a]) -> [a] -> [[a]]
+inEach change xs =
+    [ before <> [x'] <> after
+    | (before, x, after) <- splits xs
+    , x' <- change x
+    ]
+
+-- | The lists of pairs that differ from the given one in a key or a value.
+pairsIn :: (a -> [a]) -> [(a, a)] -> [[(a, a)]]
+pairsIn change kvs =
+    [ before <> [(k', v)] <> after
+    | (before, (k, v), after) <- splits kvs
+    , k' <- change k
+    ]
+        <> [ before <> [(k, v')] <> after
+           | (before, (k, v), after) <- splits kvs
+           , v' <- change v
+           ]
+
+splits :: [a] -> [([a], a, [a])]
+splits xs = [(take i xs, x, drop (i + 1) xs) | (i, x) <- zip [0 ..] xs]

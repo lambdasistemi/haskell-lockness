@@ -41,7 +41,7 @@ import Lockness.Seam.Objects
     , TxInput (..)
     , TxMaterial (..)
     )
-import Lockness.Seam.Rewrite (rewrite)
+import Lockness.Seam.Rewrite (bignumForms, rewrite, taggedForms)
 import System.Directory
     ( createDirectoryIfMissing
     , getTemporaryDirectory
@@ -295,7 +295,24 @@ negative corpus = do
             _ <- orFail (decodeExample corpus baseExample)
             accepted (exampleRule baseExample) (bytes <> BS.singleton 0)
                 `shouldBe` False
+    describe "forms the CDDL types cannot produce" $ do
+        it "the corpus has integers to write as bignums" $
+            all (null . bignumForms) (examplesTerms corpus)
+                `shouldBe` False
+        for_ (valid corpus) $ \e ->
+            it (examplePath e) $ do
+                bytes <- orFail (bytesOf corpus (examplePath e))
+                _ <- orFail (decodeUnder (exampleRule e) bytes)
+                term <- orFail (readTerm bytes)
+                let variants = map writeTerm (bignumForms term <> taggedForms term)
+                filter (accepted (exampleRule e)) variants `shouldBe` []
   where
+    examplesTerms c =
+        [ term
+        | e <- valid c
+        , Right bytes <- [bytesOf c (examplePath e)]
+        , Right term <- [readTerm bytes]
+        ]
     find' path = case filter
         ((== path) . examplePath)
         (manifestExamples (corpusManifest corpus)) of

@@ -86,10 +86,37 @@ module Lockness.Seam.Codec
     , encodeAny
     ) where
 
+import Codec.CBOR.Decoding
+    ( Decoder
+    , TokenType (..)
+    , decodeBool
+    , decodeBreakOr
+    , decodeBytes
+    , decodeBytesIndef
+    , decodeInt
+    , decodeListLen
+    , decodeListLenIndef
+    , decodeMapLen
+    , decodeMapLenIndef
+    , decodeNegWord64
+    , decodeNull
+    , decodeString
+    , decodeStringIndef
+    , decodeWord
+    , decodeWord64
+    , peekTokenType
+    )
 import Codec.CBOR.Read (deserialiseFromBytes)
 import Codec.CBOR.Term (Term (..), decodeTerm, encodeTerm)
 import Codec.CBOR.Write (toLazyByteString)
-import Control.Monad (unless, void, when, zipWithM, (>=>))
+import Control.Monad
+    ( replicateM_
+    , unless
+    , void
+    , when
+    , zipWithM
+    , (>=>)
+    )
 import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -140,11 +167,53 @@ decode codec bytes = do
     pure (Received value bytes)
 
 parse :: ByteString -> Either DecodeError Term
-parse bytes = case deserialiseFromBytes decodeTerm (LBS.fromStrict bytes) of
-    Left err -> failWith ("not CBOR: " <> T.pack (show err))
-    Right (rest, term)
-        | LBS.null rest -> Right term
-        | otherwise -> failWith "bytes after the object"
+parse bytes = do
+    shape <- run itemShape
+    unless (LBS.null (fst shape)) $ failWith "bytes after the object"
+    (_, term) <- run decodeTerm
+    pure term
+  where
+    run
+        :: (forall s. Decoder s a) -> Either DecodeError (LBS.ByteString, a)
+    run decoder =
+        first
+            (\err -> DecodeError ("not CBOR: " <> T.pack (show err)))
+            (deserialiseFromBytes decoder (LBS.fromStrict bytes))
+
+{- | Walk the items of the input token by token and fail on any the format
+cannot contain: a tag (so a bignum is not read as an integer), a float, an
+undefined or other simple value, a break outside an indefinite item. A
+'Term' folds a bignum into an integer and loses the difference, so it is
+checked here, where the input is still tokens.
+-}
+itemShape :: Decoder s ()
+itemShape = do
+    kind <- peekTokenType
+    case kind of
+        TypeUInt -> void decodeWord
+        TypeUInt64 -> void decodeWord64
+        TypeNInt -> void decodeInt
+        TypeNInt64 -> void decodeNegWord64
+        TypeBytes -> void decodeBytes
+        TypeBytesIndef -> decodeBytesIndef *> chunks decodeBytes
+        TypeString -> void decodeString
+        TypeStringIndef -> decodeStringIndef *> chunks decodeString
+        TypeListLen -> decodeListLen >>= times itemShape
+        TypeListLen64 -> decodeListLen >>= times itemShape
+        TypeListLenIndef -> decodeListLenIndef *> untilBreak itemShape
+        TypeMapLen -> decodeMapLen >>= times (itemShape *> itemShape)
+        TypeMapLen64 -> decodeMapLen >>= times (itemShape *> itemShape)
+        TypeMapLenIndef ->
+            decodeMapLenIndef *> untilBreak (itemShape *> itemShape)
+        TypeBool -> void decodeBool
+        TypeNull -> decodeNull
+        _ -> fail ("a CBOR item the format does not use: " <> show kind)
+  where
+    times body n = replicateM_ n body
+    chunks chunk = untilBreak (void chunk)
+    untilBreak body = do
+        done <- decodeBreakOr
+        unless done (body *> untilBreak body)
 
 -- | The deterministic encoding of an object.
 encode :: Codec a -> a -> ByteString
