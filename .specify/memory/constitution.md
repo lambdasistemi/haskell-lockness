@@ -20,6 +20,8 @@ The seam itself, its operations and its data format, is defined in [Lockness](ht
 
 6. **One way to every provider.** Every provider serves the Lockness data format, and this library consumes it the same way from each; it has no provider-specific code. A provider's capabilities come only from the profile it declares, never from knowing which provider it is. The first provider, [koios-lockness](https://github.com/lambdasistemi/koios-lockness), is layer zero: it refuses a named chain point, its sessions are unbound, and its answers carry no evidence. A session never silently changes chain point.
 
+   Until Lockness defines the transport, this library may skip the wire and reach Koios in process. That path is an exception with three conditions: it produces exactly the Lockness objects `koios-lockness` serves, checked against the same example corpus; it declares the same layer-zero profile; and it is retired once the transport exists, when Koios is reached only through `koios-lockness`.
+
 7. **Application independence.** The library knows ledger objects, not applications. Registry, checkpoint or any other application meaning lives in the consuming application, never here.
 
 8. **No transport in the interface.** The typed interface names operations and data, never routes or endpoints. The transport to providers is the one Lockness defines, and stays out of the typed interface.
