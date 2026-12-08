@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This repository is the Lockness chain-reading seam in Haskell: exactly the interface Singular and cardano-keri consume. It is a data provider for Haskell applications: it encodes and decodes the Lockness data format, exposes the seam's operations as a typed Haskell interface, and reaches each ledger provider through its own backend. Singular and cardano-keri read the chain only through it.
+This repository is the Lockness chain-reading seam in Haskell: exactly the interface Singular and cardano-keri consume. It is a data provider for Haskell applications: it encodes and decodes the Lockness data format, exposes the seam's operations as a typed Haskell interface, and reaches every ledger provider by consuming the Lockness data format that provider serves. Singular and cardano-keri read the chain only through it.
 
 The seam itself, its operations and its data format, is defined in [Lockness](https://github.com/lambdasistemi/lockness) ([issue 43](https://github.com/lambdasistemi/lockness/issues/43)). This repository implements that definition; it does not own it.
 
@@ -18,11 +18,11 @@ The seam itself, its operations and its data format, is defined in [Lockness](ht
 
 5. **Capabilities are types.** A provider declares its capability profile: whether a session can be bound to a chain point, and which evidence kinds it serves. A session is typed by that profile. Code written for any provider cannot assume a snapshot or evidence; a consumer that requires either gets a typed refusal when the session is opened, before any read. Data-dependent availability (retained points, coverage, expiry) is a run-time answer or an explicit refusal.
 
-6. **Backends are honest about what they are.** A backend never claims a capability its provider lacks. The Koios backend is the layer-zero provider: it refuses a named chain point, its sessions are unbound, and its answers carry no evidence. A session never silently changes chain point.
+6. **One way to every provider.** Every provider serves the Lockness data format, and this library consumes it the same way from each; it has no provider-specific code. A provider's capabilities come only from the profile it declares, never from knowing which provider it is. The first provider, [koios-lockness](https://github.com/lambdasistemi/koios-lockness), is layer zero: it refuses a named chain point, its sessions are unbound, and its answers carry no evidence. A session never silently changes chain point.
 
 7. **Application independence.** The library knows ledger objects, not applications. Registry, checkpoint or any other application meaning lives in the consuming application, never here.
 
-8. **No transport in the interface.** The typed interface names operations and data, never routes, endpoints or provider wire shapes. Each provider's transport stays inside its backend.
+8. **No transport in the interface.** The typed interface names operations and data, never routes or endpoints. The transport to providers is the one Lockness defines, and stays out of the typed interface.
 
 ## Development
 
