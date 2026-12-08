@@ -1,0 +1,65 @@
+cabal-version:   3.4
+name:            haskell-lockness
+version:         0.1.0.0
+synopsis:        Haskell interface to the Lockness chain-reading seam
+description:
+  The Lockness chain-reading seam in Haskell: one typed interface to
+  read the Cardano chain at a selected point from any ledger provider,
+  with every answer carrying its evidence. This release is the build
+  skeleton: the library exports nothing yet.
+
+homepage:        https://github.com/lambdasistemi/haskell-lockness
+bug-reports:     https://github.com/lambdasistemi/haskell-lockness/issues
+license:         Apache-2.0
+license-file:    LICENSE
+author:          Paolo Veronelli
+maintainer:      https://github.com/lambdasistemi
+category:        Cardano
+stability:       experimental
+build-type:      Simple
+extra-doc-files:
+  CHANGELOG.md
+  README.md
+
+source-repository head
+  type:     git
+  location: https://github.com/lambdasistemi/haskell-lockness
+
+flag werror
+  description: Turn every warning into an error
+  manual:      True
+  default:     False
+
+common warnings
+  default-language:   GHC2021
+  ghc-options:
+    -Wall -Wunused-imports -Wunused-packages -Wmissing-export-lists
+    -Wname-shadowing -Wdeferred-out-of-scope-variables
+    -Wpartial-type-signatures -Wredundant-constraints
+
+  if flag(werror)
+    ghc-options: -Werror
+
+  default-extensions:
+    DerivingStrategies
+    ImportQualifiedPost
+    LambdaCase
+    NamedFieldPuns
+    StrictData
+
+library
+  import:          warnings
+  hs-source-dirs:  src
+  exposed-modules: Lockness.Seam
+  build-depends:   base >=4.18 && <5
+
+test-suite unit-tests
+  import:         warnings
+  type:           exitcode-stdio-1.0
+  hs-source-dirs: test
+  main-is:        Main.hs
+  other-modules:  Lockness.SeamSpec
+  build-depends:
+    , base              >=4.18 && <5
+    , haskell-lockness
+    , hspec             >=2.10 && <3

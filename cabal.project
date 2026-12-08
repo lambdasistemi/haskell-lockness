@@ -1,0 +1,13 @@
+index-state: hackage.haskell.org 2026-02-17T10:15:41Z
+
+packages: .
+
+tests: True
+
+-- The Cardano Haskell Packages repository is declared for the Nix build in
+-- nix/project.nix (cabalProjectLocal), pinned by the flake input. A
+-- repository stanza here would make cabal in the dev shell download its
+-- index, which an empty home directory without network cannot do.
+
+package haskell-lockness
+  flags: +werror

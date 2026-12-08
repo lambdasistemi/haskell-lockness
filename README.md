@@ -23,7 +23,19 @@ This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-
 
 ## Status
 
-Bootstrap: the [constitution](.specify/memory/constitution.md) is in place; no code yet. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
+Build skeleton: the repository builds through a Nix flake and CI runs one job per concern. The library root module `Lockness.Seam` exports nothing yet; the [constitution](.specify/memory/constitution.md) is in place. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
+
+## Build
+
+```
+nix develop            # shell with cabal, fourmolu, hlint, cabal-fmt, just
+just build             # cabal build all -O0
+just unit              # unit tests; narrow with: just unit "pattern"
+just format            # fourmolu, cabal-fmt, nixfmt
+just ci                # the five commands the CI jobs run
+```
+
+CI runs `nix flake check`, `nix run .#unit-tests`, `nix run .#lint`, `nix run .#cabal-check` and `nix develop -c cabal build all -O0`.
 
 ## License
 
