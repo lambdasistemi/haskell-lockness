@@ -2,8 +2,17 @@
 
 module Lockness.Seam.SessionSpec (spec) where
 
-import Control.Exception (SomeException, throwIO, try)
-import Control.Monad (forM_)
+import Control.Concurrent (forkIO, throwTo)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
+import Control.Exception
+    ( AsyncException (ThreadKilled)
+    , SomeException
+    , evaluate
+    , finally
+    , throwIO
+    , try
+    )
+import Control.Monad (forM_, void)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
@@ -13,6 +22,7 @@ import Lockness.Seam.Corpus (loadCorpus)
 import Lockness.Seam.Memory
 import Lockness.Seam.Objects
 import Lockness.Seam.Session
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
     ( Spec
     , describe
@@ -30,6 +40,7 @@ spec = describe "Lockness.Seam.Session" $ do
         describe "evidence" (withFixtures loaded evidence)
         describe "acquisition" (withFixtures loaded acquisition)
     describe "rules" (withFixtures loaded rules)
+    describe "release" (withFixtures loaded release)
 
 acquireLatest :: Acquisition
 acquireLatest =
@@ -413,3 +424,95 @@ inSession script use = do
     received <- requestsReceived p
     released <- releases p
     pure (result, received, released)
+
+-- ---------------------------------------------------------------------
+-- The session is released on every way out, once the provider has handed it over
+
+release :: Fixtures -> Spec
+release fixtures = do
+    let everything =
+            declaringKinds
+                (fixturePoint fixtures)
+                [minBound .. maxBound]
+                (fixtureBound fixtures)
+        script = scriptFor fixtures everything
+        -- the evidence kinds of a declaration that fail when they are read
+        failing =
+            everything
+                { sessionProfile =
+                    (sessionProfile everything)
+                        { profileEvidence =
+                            AddressMembership
+                                : error "the declaration cannot be read"
+                        }
+                }
+    it "a failure while the declaration is read releases the session once" $
+        forM_ [needNothing', needSnapshot'] $ \needs -> do
+            p <- memory script{scriptSession = failing}
+            outcome <- try (needs (memoryProvider p))
+            case outcome of
+                Left (_ :: SomeException) -> pure ()
+                Right _ -> expectationFailure "the failure was swallowed"
+            releases p >>= (`shouldBe` 1)
+            requestsReceived p >>= (`shouldBe` [])
+    it
+        "an asynchronous exception while the declaration is read releases the session once"
+        $ do
+            entered <- newEmptyMVar
+            blocker <- newEmptyMVar
+            done <- newEmptyMVar
+            let waiting =
+                    unsafePerformIO
+                        (putMVar entered () >> takeMVar blocker >> pure [])
+                session =
+                    everything
+                        { sessionProfile =
+                            (sessionProfile everything)
+                                { profileEvidence = AddressMembership : waiting
+                                }
+                        }
+            p <- memory script{scriptSession = session}
+            thread <-
+                forkIO $
+                    void (needSnapshot' (memoryProvider p))
+                        `finally` putMVar done ()
+            takeMVar entered
+            throwTo thread ThreadKilled
+            takeMVar done
+            releases p >>= (`shouldBe` 1)
+            requestsReceived p >>= (`shouldBe` [])
+    it
+        "an asynchronous exception in the code of the consumer releases the session once"
+        $ do
+            entered <- newEmptyMVar
+            blocker <- newEmptyMVar
+            done <- newEmptyMVar
+            p <- memory script
+            thread <-
+                forkIO $
+                    void
+                        ( openSession
+                            needNothing
+                            (memoryProvider p)
+                            acquireLatest
+                            (\_ -> putMVar entered () >> takeMVar blocker)
+                        )
+                        `finally` putMVar done ()
+            takeMVar entered
+            throwTo thread ThreadKilled
+            takeMVar done
+            releases p >>= (`shouldBe` 1)
+            requestsReceived p >>= (`shouldBe` [])
+    it "control: a session opened and used is released once" $ do
+        p <- memory script
+        _ <-
+            openSession needNothing (memoryProvider p) acquireLatest $
+                \seam -> ask seam (requestFor fixtures OperationTip)
+        releases p >>= (`shouldBe` 1)
+  where
+    needNothing' provider =
+        openSession needNothing provider acquireLatest (\_ -> pure ())
+            >>= evaluate
+    needSnapshot' provider =
+        openSession needSnapshot provider acquireLatest (\_ -> pure ())
+            >>= evaluate

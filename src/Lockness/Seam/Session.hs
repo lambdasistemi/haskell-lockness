@@ -62,7 +62,7 @@ module Lockness.Seam.Session
     , NetworkTimeAnswerOf
     ) where
 
-import Control.Exception (finally)
+import Control.Exception (bracket)
 import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as NE
@@ -245,19 +245,24 @@ openSession
        )
     -> IO (Either OpenRefusal a)
 openSession requirement provider acquisition use = do
-    acquired <- providerAcquire provider acquisition
-    case acquired of
+    ended <- newIORef False
+    -- from the moment the provider hands a session over, it is released
+    -- once, whichever way the code below ends
+    bracket (providerAcquire provider acquisition) (release ended) $ \case
         Left refusal -> pure (Left (RefusedAcquisition refusal))
         Right (session, exchange) -> case reflectSession session of
-            Left fault -> do
-                exchangeRelease exchange
-                pure (Left (InvalidDeclaration fault))
+            Left fault -> pure (Left (InvalidDeclaration fault))
             Right (Declaration profile bound) -> case profile of
                 SUnbound ->
-                    decide SFalse noKinds profile bound session exchange
+                    decide SFalse noKinds profile bound session exchange ended
                 SBound kinds ->
-                    decide STrue kinds profile bound session exchange
+                    decide STrue kinds profile bound session exchange ended
   where
+    release ended = \case
+        Left _ -> pure ()
+        Right (_, exchange) -> do
+            writeIORef ended True
+            exchangeRelease exchange
     decide
         :: SBool b
         -> SKinds ks
@@ -265,19 +270,13 @@ openSession requirement provider acquisition use = do
         -> BindingOf ('Profile b ks)
         -> Session
         -> Exchange
+        -> IORef Bool
         -> IO (Either OpenRefusal a)
-    decide binds kinds profile bound session exchange =
+    decide binds kinds profile bound session exchange ended =
         case satisfy requirement binds kinds of
-            Left missing -> do
-                exchangeRelease exchange
-                pure (Left (MissingCapabilities missing))
-            Right Dict -> do
-                ended <- newIORef False
-                let seam = assemble session exchange ended profile bound
-                    close = do
-                        writeIORef ended True
-                        exchangeRelease exchange
-                (Right <$> use seam) `finally` close
+            Left missing -> pure (Left (MissingCapabilities missing))
+            Right Dict ->
+                Right <$> use (assemble session exchange ended profile bound)
 
 -- ---------------------------------------------------------------------
 -- Assembling the session
