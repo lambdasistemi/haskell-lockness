@@ -267,6 +267,7 @@ declared fixtures = do
             pure ()
         readIORef seen >>= (`shouldBe` [True, False])
   where
+    opened :: Script -> SomeRequirement -> IO (Either OpenRefusal ())
     opened script (SomeRequirement requirement) = do
         p <- memory script
         openSession

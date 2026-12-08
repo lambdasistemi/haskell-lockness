@@ -65,19 +65,24 @@ module Lockness.Seam.Session
 import Control.Exception (finally)
 import Data.IORef (IORef, newIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty)
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Lockness.Seam.Capability
     ( BindingOf
     , Capability
     , Declaration (..)
     , DeclarationFault
+    , Dict (..)
     , Evidence
     , Profile (..)
+    , SBool (..)
+    , SKinds
     , SProfile (..)
     , SRequirement
+    , Satisfies
     , declare
+    , noKinds
     , reflectSession
+    , satisfy
     )
 import Lockness.Seam.Objects
     ( Acquisition (..)
@@ -211,8 +216,8 @@ seamPoint seam = case profileOf seam of
 profile binds points: for a session of any other profile it does not
 type-check.
 -}
-boundPoint :: Seam p -> ChainPoint
-boundPoint seam = fromMaybe (error "boundPoint: no point") (seamPoint seam)
+boundPoint :: Seam ('Profile 'True ks) -> ChainPoint
+boundPoint = seamBound
 
 -- ---------------------------------------------------------------------
 -- Opening
@@ -226,12 +231,17 @@ else; the session is released. The session is released when the
 continuation ends, however it ends.
 -}
 openSession
-    :: SRequirement r
+    :: forall r a
+     . SRequirement r
     -> Provider
     -> Acquisition
-    -> (forall p. Seam p -> IO a)
+    -> ( forall b ks
+          . (Satisfies r ('Profile b ks))
+         => Seam ('Profile b ks)
+         -> IO a
+       )
     -> IO (Either OpenRefusal a)
-openSession _ provider acquisition use = do
+openSession requirement provider acquisition use = do
     acquired <- providerAcquire provider acquisition
     case acquired of
         Left refusal -> pure (Left (RefusedAcquisition refusal))
@@ -239,7 +249,26 @@ openSession _ provider acquisition use = do
             Left fault -> do
                 exchangeRelease exchange
                 pure (Left (InvalidDeclaration fault))
-            Right (Declaration profile bound) -> do
+            Right (Declaration profile bound) -> case profile of
+                SUnbound ->
+                    decide SFalse noKinds profile bound session exchange
+                SBound kinds ->
+                    decide STrue kinds profile bound session exchange
+  where
+    decide
+        :: SBool b
+        -> SKinds ks
+        -> SProfile ('Profile b ks)
+        -> BindingOf ('Profile b ks)
+        -> Session
+        -> Exchange
+        -> IO (Either OpenRefusal a)
+    decide binds kinds profile bound session exchange =
+        case satisfy requirement binds kinds of
+            Left missing -> do
+                exchangeRelease exchange
+                pure (Left (MissingCapabilities missing))
+            Right Dict -> do
                 ended <- newIORef False
                 let seam = assemble session exchange ended profile bound
                     close = do

@@ -184,7 +184,8 @@ type family DeclaredFlag (k :: EvidenceKind) (flag :: Bool) :: Bool where
 session declares it. Code written for any profile, or for a profile that
 does not declare the kind, does not satisfy it.
 -}
-type Declares (k :: EvidenceKind) (p :: Profile) = (() :: Constraint)
+type Declares (k :: EvidenceKind) (p :: Profile) =
+    Declared k p ~ 'True
 
 -- ---------------------------------------------------------------------
 -- Evidence of a declared kind
@@ -239,14 +240,19 @@ witnessOfKind kind =
 profile is a value here, so this is the run-time side of 'Evidence'.
 -}
 declare :: SProfile p -> EvidenceKind -> a -> Maybe (Evidence p a)
-declare _ kind payload =
-    Just $ case kind of
-        AddressMembership -> Evidence SAddressMembership payload
-        AddressCompleteness -> Evidence SAddressCompleteness payload
-        AssetMembership -> Evidence SAssetMembership payload
-        AssetCompleteness -> Evidence SAssetCompleteness payload
-        ProtocolParametersKind -> Evidence SProtocolParameters payload
-        EraHistoryKind -> Evidence SEraHistory payload
+declare profile kind payload = case profile of
+    SUnbound -> Nothing
+    SBound (SKinds a b c d e f) -> case kind of
+        AddressMembership -> only a (Evidence SAddressMembership payload)
+        AddressCompleteness -> only b (Evidence SAddressCompleteness payload)
+        AssetMembership -> only c (Evidence SAssetMembership payload)
+        AssetCompleteness -> only d (Evidence SAssetCompleteness payload)
+        ProtocolParametersKind -> only e (Evidence SProtocolParameters payload)
+        EraHistoryKind -> only f (Evidence SEraHistory payload)
+  where
+    only :: SBool flag -> ((flag ~ 'True) => x) -> Maybe x
+    only STrue x = Just x
+    only SFalse _ = Nothing
 
 -- ---------------------------------------------------------------------
 -- Requirements
