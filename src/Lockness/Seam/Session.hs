@@ -1,0 +1,349 @@
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE GADTs #-}
+{-# LANGUAGE TypeFamilies #-}
+
+{- |
+Module      : Lockness.Seam.Session
+Description : A session typed by the capability profile its provider declared
+Copyright   : (c) lambdasistemi, 2026
+License     : Apache-2.0
+
+The operations of the seam as a record of functions, one per operation of
+the data format, typed by the capability profile the provider declared when
+the session was acquired.
+
+'openSession' is the only way to a 'Seam'. It takes what the consumer
+requires of the session (nothing, a snapshot, evidence kinds), asks the
+provider to acquire, and compares the declaration the provider answers with
+to the requirement. When the declaration falls short the result is a typed
+refusal naming every missing capability and no operation request is made;
+otherwise the consumer's code runs, typed by a profile that satisfies the
+requirement and by nothing more. A snapshot or evidence is therefore never
+assumed by code that did not ask for it.
+
+An operation answers or refuses. A read is refused, and never answered,
+when the provider's answer names another session, when an @inclusion@ or
+@transactions@ answer does not have one entry per requested id, or when it
+carries evidence of a kind the profile does not declare. After the scope of
+'openSession' ends every operation refuses, without reaching the provider.
+No type here classifies an answer: the evidence is carried untouched.
+-}
+module Lockness.Seam.Session
+    ( -- * Opening a session
+      openSession
+    , OpenRefusal (..)
+
+      -- * The session
+    , Seam
+    , seamId
+    , seamNetwork
+    , seamWalksLineage
+    , profileOf
+    , seamPoint
+    , boundPoint
+
+      -- * The operations
+    , outputs
+    , protocolParameters
+    , tip
+    , networkTime
+    , servedNetwork
+    , scriptRegistered
+    , mintRecord
+    , history
+    , inclusion
+    , transactions
+    , lineage
+
+      -- * What a read answers
+    , ReadRefusal (..)
+    , OutputsAnswerOf
+    , ProtocolParametersAnswerOf
+    , NetworkTimeAnswerOf
+    ) where
+
+import Control.Exception (finally)
+import Data.IORef (IORef, newIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Lockness.Seam.Capability
+    ( BindingOf
+    , Capability
+    , Declaration (..)
+    , DeclarationFault
+    , Evidence
+    , Profile (..)
+    , SProfile (..)
+    , SRequirement
+    , declare
+    , reflectSession
+    )
+import Lockness.Seam.Objects
+    ( Acquisition (..)
+    , CapabilityProfile (..)
+    , ChainPoint
+    , EraHistoryEvidence
+    , EvidenceKind (..)
+    , HistoryAnswer
+    , HistoryRequest
+    , InclusionAnswer
+    , InclusionRequest (..)
+    , LineageAnswer
+    , LineageRequest
+    , MintRecordAnswer
+    , MintRecordRequest
+    , Network
+    , NetworkTime
+    , OperationAnswer (..)
+    , OperationName (..)
+    , OutputEntry
+    , OutputsRequest
+    , ProtocolParameters
+    , ProtocolParametersEvidence
+    , ProtocolParametersRequest
+    , Refusal (..)
+    , ScriptRegisteredAnswer
+    , ScriptRegisteredRequest
+    , ServedNetworkAnswer
+    , ServedNetworkRequest
+    , Session (..)
+    , TipAnswer
+    , TipRequest
+    , TransactionsAnswer
+    , TransactionsRequest (..)
+    , TreeEvidence (..)
+    , TreeEvidenceKind (..)
+    )
+import Lockness.Seam.Objects qualified as Objects
+import Lockness.Seam.Provider (Exchange (..), Provider (..))
+
+-- ---------------------------------------------------------------------
+-- Refusals
+
+-- | Why a session was not opened.
+data OpenRefusal
+    = -- | the provider refused the acquisition, with the refusal it gave
+      RefusedAcquisition Refusal
+    | {- | the provider's declaration lacks capabilities the consumer
+      requires: each one, snapshot first
+      -}
+      MissingCapabilities (NonEmpty Capability)
+    | -- | the provider's declaration contradicts itself
+      InvalidDeclaration DeclarationFault
+    deriving stock (Eq, Show)
+
+-- | Why a read has no answer.
+data ReadRefusal
+    = -- | the provider refused, with the refusal it gave
+      Refused Refusal
+    | {- | the provider answered for another session: the session's id and
+      the one the answer names
+      -}
+      ForeignSession Text Text
+    | {- | an @inclusion@ or @transactions@ answer without one entry per
+      requested id: the operation, the ids requested and the entries
+      answered
+      -}
+      WrongEntryCount OperationName Int Int
+    | -- | the answer carries evidence of a kind the profile does not declare
+      UndeclaredEvidence EvidenceKind
+    deriving stock (Eq, Show)
+
+-- ---------------------------------------------------------------------
+-- The session
+
+-- | The answer of @outputs@: its witness holds evidence the profile declares.
+type OutputsAnswerOf p =
+    OperationAnswer
+        [OutputEntry]
+        (Maybe (NonEmpty (Evidence p TreeEvidence)))
+
+-- | The answer of @protocol-parameters@.
+type ProtocolParametersAnswerOf p =
+    OperationAnswer
+        ProtocolParameters
+        (Maybe (NonEmpty (Evidence p ProtocolParametersEvidence)))
+
+-- | The answer of @network-time@.
+type NetworkTimeAnswerOf p =
+    OperationAnswer
+        NetworkTime
+        (Maybe (NonEmpty (Evidence p EraHistoryEvidence)))
+
+type Reading a = IO (Either ReadRefusal a)
+
+{- | An open session, typed by the profile its provider declared. Its
+operations are the fields; each reaches the provider once, and none after
+the scope of 'openSession' has ended.
+-}
+data Seam (p :: Profile) = Seam
+    { seamId :: Text
+    , seamNetwork :: Network
+    , seamWalksLineage :: Bool
+    -- ^ whether a @lineage@ answer may go beyond the first link
+    , profileOf :: SProfile p
+    , seamBound :: BindingOf p
+    , outputs :: OutputsRequest -> Reading (OutputsAnswerOf p)
+    , protocolParameters
+        :: ProtocolParametersRequest
+        -> Reading (ProtocolParametersAnswerOf p)
+    , tip :: TipRequest -> Reading TipAnswer
+    , networkTime
+        :: Objects.NetworkTimeRequest -> Reading (NetworkTimeAnswerOf p)
+    , servedNetwork :: ServedNetworkRequest -> Reading ServedNetworkAnswer
+    , scriptRegistered
+        :: ScriptRegisteredRequest -> Reading ScriptRegisteredAnswer
+    , mintRecord :: MintRecordRequest -> Reading MintRecordAnswer
+    , history :: HistoryRequest -> Reading HistoryAnswer
+    , inclusion :: InclusionRequest -> Reading InclusionAnswer
+    , transactions :: TransactionsRequest -> Reading TransactionsAnswer
+    , lineage :: LineageRequest -> Reading LineageAnswer
+    }
+
+-- | The point of a session, when its profile binds points.
+seamPoint :: Seam p -> Maybe ChainPoint
+seamPoint seam = case profileOf seam of
+    SUnbound -> Nothing
+    SBound _ -> Just (seamBound seam)
+
+{- | The point a session is bound to. It exists only for a session whose
+profile binds points: for a session of any other profile it does not
+type-check.
+-}
+boundPoint :: Seam p -> ChainPoint
+boundPoint seam = fromMaybe (error "boundPoint: no point") (seamPoint seam)
+
+-- ---------------------------------------------------------------------
+-- Opening
+
+{- | Open a session on a provider for the code of a consumer.
+
+The continuation is written for any profile that satisfies the
+requirement. When the declaration of the provider does not, the result is
+'MissingCapabilities' and the provider has seen the acquisition and nothing
+else; the session is released. The session is released when the
+continuation ends, however it ends.
+-}
+openSession
+    :: SRequirement r
+    -> Provider
+    -> Acquisition
+    -> (forall p. Seam p -> IO a)
+    -> IO (Either OpenRefusal a)
+openSession _ provider acquisition use = do
+    acquired <- providerAcquire provider acquisition
+    case acquired of
+        Left refusal -> pure (Left (RefusedAcquisition refusal))
+        Right (session, exchange) -> case reflectSession session of
+            Left fault -> do
+                exchangeRelease exchange
+                pure (Left (InvalidDeclaration fault))
+            Right (Declaration profile bound) -> do
+                ended <- newIORef False
+                let seam = assemble session exchange ended profile bound
+                    close = do
+                        writeIORef ended True
+                        exchangeRelease exchange
+                (Right <$> use seam) `finally` close
+
+-- ---------------------------------------------------------------------
+-- Assembling the session
+
+data Context = Context
+
+assemble
+    :: Session
+    -> Exchange
+    -> IORef Bool
+    -> SProfile p
+    -> BindingOf p
+    -> Seam p
+assemble session exchange _ended profile bound =
+    Seam
+        { seamId = sessionId session
+        , seamNetwork = sessionNetwork session
+        , seamWalksLineage =
+            profileWalksLineage (sessionProfile session)
+        , profileOf = profile
+        , seamBound = bound
+        , outputs =
+            reading context (exchangeOutputs exchange) $ \_ ->
+                evidenced profile treeEvidenceKind
+        , protocolParameters =
+            reading context (exchangeProtocolParameters exchange) $ \_ ->
+                evidenced profile (const ProtocolParametersKind)
+        , tip = reading context (exchangeTip exchange) (const Right)
+        , networkTime =
+            reading context (exchangeNetworkTime exchange) $ \_ ->
+                evidenced profile (const EraHistoryKind)
+        , servedNetwork =
+            reading context (exchangeServedNetwork exchange) (const Right)
+        , scriptRegistered =
+            reading
+                context
+                (exchangeScriptRegistered exchange)
+                (const Right)
+        , mintRecord =
+            reading context (exchangeMintRecord exchange) (const Right)
+        , history =
+            reading context (exchangeHistory exchange) (const Right)
+        , inclusion =
+            reading
+                context
+                (exchangeInclusion exchange)
+                (const Right)
+        , transactions =
+            reading
+                context
+                (exchangeTransactions exchange)
+                (const Right)
+        , lineage =
+            reading context (exchangeLineage exchange) (const Right)
+        }
+  where
+    context = Context
+
+treeEvidenceKind :: TreeEvidence -> EvidenceKind
+treeEvidenceKind evidence = case treeKind evidence of
+    TreeAddressMembership -> AddressMembership
+    TreeAddressCompleteness -> AddressCompleteness
+    TreeAssetMembership -> AssetMembership
+    TreeAssetCompleteness -> AssetCompleteness
+
+{- | One operation of the session: refuse when the scope is over, ask the
+provider, and refuse an answer for another session or one the operation's
+own check refuses.
+-}
+reading
+    :: Context
+    -> (request -> IO (Either Refusal (OperationAnswer value witness)))
+    -> ( request
+         -> OperationAnswer value witness
+         -> Either ReadRefusal (OperationAnswer value witness')
+       )
+    -> request
+    -> Reading (OperationAnswer value witness')
+reading _ call check request = do
+    answered <- call request
+    pure $ case answered of
+        Left refusal -> Left (Refused refusal)
+        Right answer -> check request answer
+
+-- | Keep the witness, as evidence of the kinds the profile declares.
+evidenced
+    :: SProfile p
+    -> (e -> EvidenceKind)
+    -> OperationAnswer value (Maybe (NonEmpty e))
+    -> Either
+        ReadRefusal
+        (OperationAnswer value (Maybe (NonEmpty (Evidence p e))))
+evidenced profile kindOf answer = do
+    witness <- traverse (traverse declared) (answerWitness answer)
+    pure answer{answerWitness = witness}
+  where
+    declared e =
+        maybe
+            (Left (UndeclaredEvidence (kindOf e)))
+            Right
+            (declare profile (kindOf e) e)

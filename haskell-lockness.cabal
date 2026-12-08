@@ -53,8 +53,11 @@ library
   hs-source-dirs:  src
   exposed-modules:
     Lockness.Seam
+    Lockness.Seam.Capability
     Lockness.Seam.Codec
     Lockness.Seam.Objects
+    Lockness.Seam.Provider
+    Lockness.Seam.Session
 
   build-depends:
     , base        >=4.18  && <5
@@ -69,9 +72,13 @@ test-suite unit-tests
   hs-source-dirs: test
   main-is:        Main.hs
   other-modules:
+    Lockness.Seam.CapabilitySpec
     Lockness.Seam.CodecSpec
     Lockness.Seam.Corpus
+    Lockness.Seam.Memory
     Lockness.Seam.Rewrite
+    Lockness.Seam.SessionSpec
+    Lockness.Seam.TypeErrors
     Lockness.SeamSpec
 
   build-depends:

@@ -1,0 +1,415 @@
+{-# LANGUAGE DataKinds #-}
+
+module Lockness.Seam.SessionSpec (spec) where
+
+import Control.Exception (SomeException, throwIO, try)
+import Control.Monad (forM_)
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
+import Data.Maybe (fromMaybe)
+import Lockness.Seam.Capability
+import Lockness.Seam.Corpus (loadCorpus)
+import Lockness.Seam.Memory
+import Lockness.Seam.Objects
+import Lockness.Seam.Session
+import Test.Hspec
+    ( Spec
+    , describe
+    , expectationFailure
+    , it
+    , runIO
+    , shouldBe
+    )
+
+spec :: Spec
+spec = describe "Lockness.Seam.Session" $ do
+    loaded <- runIO loadCorpus
+    describe "open" $ do
+        describe "snapshot" (withFixtures loaded snapshot)
+        describe "evidence" (withFixtures loaded evidence)
+        describe "acquisition" (withFixtures loaded acquisition)
+    describe "rules" (withFixtures loaded rules)
+
+acquireLatest :: Acquisition
+acquireLatest =
+    Acquisition{acquireNetwork = Network 42, acquireAt = AtLatest}
+
+-- | What opening did, as the provider saw it.
+data Seen a = Seen
+    { seenOutcome :: Either OpenRefusal a
+    , seenRan :: Bool
+    -- ^ the code of the consumer ran
+    , seenAcquisitions :: [Acquisition]
+    , seenRequests :: [Request]
+    , seenReleases :: Int
+    }
+    deriving stock (Eq, Show)
+
+-- | Open a session on a script with a requirement given as data.
+opening
+    :: Script -> Bool -> [EvidenceKind] -> IO (Seen (Maybe ChainPoint))
+opening script needsSnapshot kinds = do
+    p <- memory script
+    ran <- newIORef False
+    outcome <- case someRequirement needsSnapshot kinds of
+        SomeRequirement requirement ->
+            openSession requirement (memoryProvider p) acquireLatest $ \seam -> do
+                writeIORef ran True
+                pure (seamPoint seam)
+    Seen outcome
+        <$> readIORef ran
+        <*> acquisitionsReceived p
+        <*> requestsReceived p
+        <*> releases p
+
+-- | The provider saw the acquisition and nothing else, and let go.
+refusedAtOpening :: [Capability] -> Seen a -> IO ()
+refusedAtOpening missing seen = do
+    seenRan seen `shouldBe` False
+    seenAcquisitions seen `shouldBe` [acquireLatest]
+    seenRequests seen `shouldBe` []
+    seenReleases seen `shouldBe` 1
+    case (NE.nonEmpty missing, seenOutcome seen) of
+        (Just expected, Left (MissingCapabilities got)) ->
+            got `shouldBe` expected
+        (_, other) ->
+            expectationFailure
+                ( "expected the refusal naming "
+                    <> show missing
+                    <> ", got "
+                    <> either show (const "an open session") other
+                )
+
+-- ---------------------------------------------------------------------
+-- Row refusal-at-open: snapshot
+
+snapshot :: Fixtures -> Spec
+snapshot fixtures = do
+    let point = fixturePoint fixtures
+        unboundOnly = scriptFor fixtures (fixtureLayerZero fixtures)
+        binding' = scriptFor fixtures (fixtureBound fixtures)
+    it "a snapshot required of a provider that declares none is refused" $
+        opening unboundOnly True [] >>= refusedAtOpening [SnapshotNotDeclared]
+    it "the refusal is the same whatever the provider could answer" $ do
+        let answers = scriptAnswers unboundOnly
+        forM_ [[], take 3 answers, answers] $ \some -> do
+            seen <- opening unboundOnly{scriptAnswers = some} True []
+            refusedAtOpening [SnapshotNotDeclared] seen
+    it
+        "a snapshot and evidence required of a provider that declares neither names both"
+        $ opening unboundOnly True [AssetCompleteness]
+            >>= refusedAtOpening
+                [SnapshotNotDeclared, EvidenceNotDeclared AssetCompleteness]
+    it "a snapshot required of a provider that declares one opens, bound" $ do
+        seen <- opening binding' True []
+        seenOutcome seen `shouldBe` Right (Just point)
+        seenRan seen `shouldBe` True
+        seenRequests seen `shouldBe` []
+        seenReleases seen `shouldBe` 1
+    it "nothing required opens a provider that declares nothing, unbound" $ do
+        seen <- opening unboundOnly False []
+        seenOutcome seen `shouldBe` Right Nothing
+        seenRan seen `shouldBe` True
+        seenReleases seen `shouldBe` 1
+
+-- ---------------------------------------------------------------------
+-- Row refusal-at-open: evidence
+
+evidence :: Fixtures -> Spec
+evidence fixtures = do
+    let point = fixturePoint fixtures
+        servingOnly kinds =
+            scriptFor
+                fixtures
+                (declaringKinds point kinds (fixtureBound fixtures))
+        unboundOnly = scriptFor fixtures (fixtureLayerZero fixtures)
+    it "evidence required of a provider that declares none is refused" $
+        opening unboundOnly False [AddressMembership]
+            >>= refusedAtOpening [EvidenceNotDeclared AddressMembership]
+    it "a kind the provider does not declare is refused, naming that kind" $
+        opening (servingOnly [AddressMembership]) False [AddressCompleteness]
+            >>= refusedAtOpening [EvidenceNotDeclared AddressCompleteness]
+    it
+        "every kind the provider does not declare is named, in the order of the kinds"
+        $ opening
+            (servingOnly [AddressMembership, AssetMembership])
+            False
+            [AssetCompleteness, AddressMembership, AddressCompleteness]
+            >>= refusedAtOpening
+                [ EvidenceNotDeclared AddressCompleteness
+                , EvidenceNotDeclared AssetCompleteness
+                ]
+    it "evidence a provider declares in another order is found" $ do
+        seen <-
+            opening
+                (servingOnly [EraHistoryKind, AddressMembership])
+                False
+                [AddressMembership, EraHistoryKind]
+        seenOutcome seen `shouldBe` Right (Just point)
+    it
+        "a refused open leaves no request and one release, whatever the kind"
+        $ forM_ [minBound .. maxBound :: EvidenceKind]
+        $ \kind -> do
+            seen <- opening unboundOnly False [kind]
+            refusedAtOpening [EvidenceNotDeclared kind] seen
+    it "evidence required of a provider that declares it opens" $ do
+        seen <-
+            opening
+                (servingOnly [AddressMembership, AddressCompleteness])
+                True
+                [AddressMembership, AddressCompleteness]
+        seenOutcome seen `shouldBe` Right (Just point)
+        seenRequests seen `shouldBe` []
+
+-- ---------------------------------------------------------------------
+-- Refusals of the provider at acquisition
+
+acquisition :: Fixtures -> Spec
+acquisition fixtures =
+    forM_ (fixtureRefusals fixtures) $ \(name, refusal) ->
+        it (name <> " reaches the consumer as the provider gave it") $ do
+            let script =
+                    (scriptFor fixtures (fixtureBound fixtures))
+                        { scriptAcquisition = Just refusal
+                        }
+            seen <- opening script False []
+            seenOutcome seen `shouldBe` Left (RefusedAcquisition refusal)
+            seenRan seen `shouldBe` False
+            seenRequests seen `shouldBe` []
+
+-- ---------------------------------------------------------------------
+-- Row session rules
+
+rules :: Fixtures -> Spec
+rules fixtures = do
+    let bound = fixtureBound fixtures
+        point = fixturePoint fixtures
+        everything =
+            declaringKinds point [minBound .. maxBound] bound
+        requests = fixtureRequests fixtures
+        unboundSession = fixtureLayerZero fixtures
+        scriptOf = scriptFor fixtures
+        everyOperation k = forM_ requests (uncurry k)
+    it
+        "each operation reaches the provider once with its own request and returns its answer"
+        $ everyOperation
+        $ \operation request -> do
+            let script = scriptOf everything
+                answer = answerFrom script operation
+            (result, received, _) <-
+                inSession script (`ask` request)
+            result `shouldBe` Right (Right answer)
+            received `shouldBe` [request]
+    it "an answer of another session is refused, whatever the operation" $
+        everyOperation $ \operation request -> do
+            let script =
+                    (scriptOf everything)
+                        { scriptAnswers =
+                            [ (o, withSessionId "another" a)
+                            | (o, a) <- scriptAnswers (scriptOf everything)
+                            ]
+                        }
+            (result, received, _) <-
+                inSession script (`ask` request)
+            result
+                `shouldBe` Right
+                    ( Left
+                        ( ForeignSession
+                            (sessionId everything)
+                            "another"
+                        )
+                    )
+            received `shouldBe` [request]
+            _ <- pure operation
+            pure ()
+    it
+        "a provider refusal reaches the reader as given, whatever the operation"
+        $ everyOperation
+        $ \_ request -> do
+            let script = (scriptOf everything){scriptAnswers = []}
+                refusal =
+                    RefuseUnavailable
+                        UnavailableRefusal{unavailableReason = "no answer"}
+            (result, _, _) <- inSession script (`ask` request)
+            result `shouldBe` Right (Left (Refused refusal))
+    it
+        "an inclusion or transactions answer needs one entry per requested id"
+        $ forM_ [OperationInclusion, OperationTransactions]
+        $ \operation -> do
+            let request = requestFor fixtures operation
+                answer = answerFrom (scriptOf everything) operation
+                asked = case request of
+                    RequestInclusion r -> NE.length (inclusionTxIds r)
+                    RequestTransactions r -> NE.length (transactionsTxIds r)
+                    _ -> error "not an inclusion or transactions request"
+                resized n = case answer of
+                    AnswerInclusion a ->
+                        AnswerInclusion
+                            a{answerValue = resize n (answerValue a)}
+                    AnswerTransactions a ->
+                        AnswerTransactions
+                            a{answerValue = resize n (answerValue a)}
+                    _ -> error "not an inclusion or transactions answer"
+                serving n =
+                    (scriptOf everything)
+                        { scriptAnswers =
+                            (operation, resized n)
+                                : filter ((/= operation) . fst) (scriptAnswers (scriptOf everything))
+                        }
+            asked `shouldBe` 2
+            forM_ [1, 3, 4] $ \n -> do
+                (result, _, _) <-
+                    inSession (serving n) (`ask` request)
+                result `shouldBe` Right (Left (WrongEntryCount operation asked n))
+            (result, _, _) <-
+                inSession (serving asked) (`ask` request)
+            result `shouldBe` Right (Right (resized asked))
+    it "evidence of a kind the profile declares is carried untouched" $ do
+        let script = scriptOf everything
+            request = requestFor fixtures OperationOutputs
+            answer = answerFrom script OperationOutputs
+        (result, _, _) <- inSession script (`ask` request)
+        result `shouldBe` Right (Right answer)
+    it
+        "evidence of a kind the profile does not declare is refused, whatever the operation"
+        $ do
+            let script =
+                    scriptOf (declaringKinds point [AddressMembership] bound)
+            forM_
+                [ (OperationOutputs, AddressCompleteness)
+                , (OperationProtocolParameters, ProtocolParametersKind)
+                , (OperationNetworkTime, EraHistoryKind)
+                ]
+                $ \(operation, kind) -> do
+                    let request = requestFor fixtures operation
+                    (result, _, _) <- inSession script (`ask` request)
+                    result `shouldBe` Right (Left (UndeclaredEvidence kind))
+    it
+        "after the scope every operation is refused and the provider sees nothing"
+        $ forM_ [everything, unboundSession]
+        $ \session -> do
+            let script = scriptOf session
+            p <- memory script
+            kept <- newIORef Nothing
+            _ <-
+                openSession needNothing (memoryProvider p) acquireLatest $ \seam ->
+                    writeIORef kept (Just (ask seam))
+            Just later <- readIORef kept
+            let over = case sessionBinding session of
+                    Bound pt ->
+                        RefuseUnavailablePoint
+                            UnavailablePointRefusal
+                                { unavailableNetwork = sessionNetwork session
+                                , unavailablePoint = pt
+                                }
+                    Unbound ->
+                        RefuseSessionEnded
+                            SessionEndedRefusal
+                                { endedSessionId = sessionId session
+                                }
+            forM_ requests $ \(_, request) ->
+                later request `shouldReturn'` Left (Refused over)
+            requestsReceived p >>= (`shouldBe` [])
+            releases p >>= (`shouldBe` 1)
+    it
+        "a session ended by an exception is released once and refuses afterwards"
+        $ do
+            let script = scriptOf everything
+            p <- memory script
+            kept <- newIORef Nothing
+            outcome <-
+                try
+                    ( openSession needNothing (memoryProvider p) acquireLatest $ \seam ->
+                        do
+                            writeIORef kept (Just (ask seam))
+                            throwIO (userError "the consumer failed")
+                            :: IO ()
+                    )
+            case outcome of
+                Left (_ :: SomeException) -> pure ()
+                Right _ -> expectationFailure "the exception was swallowed"
+            releases p >>= (`shouldBe` 1)
+            Just later <- readIORef kept
+            let request = requestFor fixtures OperationTip
+            result <- later request
+            case result of
+                Left (Refused _) -> pure ()
+                other -> expectationFailure ("a read after the scope: " <> show other)
+            requestsReceived p >>= (`shouldBe` [])
+    it "a bound session keeps its point for its life" $ do
+        let script = scriptOf everything
+        p <- memory script
+        seen <- newIORef []
+        _ <-
+            openSession needNothing (memoryProvider p) acquireLatest $ \seam -> do
+                let before = seamPoint seam
+                forM_ requests $ \(_, request) -> ask seam request
+                let after = seamPoint seam
+                writeIORef seen [before, after]
+        readIORef seen >>= (`shouldBe` [Just point, Just point])
+    it "a declaration that contradicts itself is refused before any read" $ do
+        let profile = sessionProfile everything
+            contradictions :: [(String, Session, DeclarationFault)]
+            contradictions =
+                [
+                    ( "bound without a binding profile"
+                    , everything
+                        { sessionProfile =
+                            profile{profileBindsPoints = False, profileEvidence = []}
+                        }
+                    , BindingContradictsProfile
+                    )
+                ,
+                    ( "binding profile without a binding"
+                    , everything{sessionBinding = Unbound}
+                    , BindingContradictsProfile
+                    )
+                ,
+                    ( "evidence without a binding profile"
+                    , unboundSession
+                        { sessionProfile =
+                            (sessionProfile unboundSession){profileEvidence = [AddressMembership]}
+                        }
+                    , EvidenceWithoutBinding
+                    )
+                ,
+                    ( "a kind listed twice"
+                    , everything
+                        { sessionProfile =
+                            profile
+                                { profileEvidence =
+                                    [AddressMembership, AssetMembership, AddressMembership]
+                                }
+                        }
+                    , EvidenceListedTwice AddressMembership
+                    )
+                ]
+        forM_ contradictions $ \(name, session, fault) -> do
+            seen <- opening (scriptOf session) False []
+            (name, seenOutcome seen)
+                `shouldBe` (name, Left (InvalidDeclaration fault))
+            seenRan seen `shouldBe` False
+            seenRequests seen `shouldBe` []
+            seenReleases seen `shouldBe` 1
+  where
+    shouldReturn' action expected = action >>= (`shouldBe` expected)
+
+-- | The entries of an answer, cut or repeated to a length.
+resize :: Int -> NonEmpty a -> NonEmpty a
+resize n entries =
+    fromMaybe entries (NE.nonEmpty (take n (cycle (NE.toList entries))))
+
+{- | Run code in a session of a script; what it returned and what the
+provider saw.
+-}
+inSession
+    :: Script
+    -> (forall p. Seam p -> IO a)
+    -> IO (Either OpenRefusal a, [Request], Int)
+inSession script use = do
+    p <- memory script
+    result <- openSession needNothing (memoryProvider p) acquireLatest use
+    received <- requestsReceived p
+    released <- releases p
+    pure (result, received, released)
