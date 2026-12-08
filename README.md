@@ -14,7 +14,7 @@ This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-
 
 | Provider | Snapshot at a chain point | Evidence | Status |
 |---|---|---|---|
-| [koios-lockness](https://github.com/lambdasistemi/koios-lockness), layer zero over Koios | no: sessions are unbound | none | planned first provider |
+| [koios-lockness](https://github.com/lambdasistemi/koios-lockness), layer zero over Koios | no: sessions are unbound | none | planned first provider; until the Lockness transport exists, this library reaches Koios in process with the same objects |
 | Lockness ledger provider | yes | per Lockness proof kinds | follows the Lockness design |
 
 ## Consumers
