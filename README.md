@@ -23,7 +23,7 @@ This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-
 
 ## Data format
 
-The library encodes and decodes every object of the Lockness seam data format, version one (`contracts/seam/v1/seam.cddl` of Lockness, pinned at commit `33a372b0d0dd11865eb6edad9fcc498b2ef8996f`): the session with its binding and capability profile, the evidence an answer may carry, the input and the answer of every operation, the protocol parameters and the five provider refusals.
+The library encodes and decodes every object of the Lockness seam data format, version one (`contracts/seam/v1/seam.cddl` of Lockness, pinned at commit `105fca23168283c2da40859d7c69094e524c946a`): the session with its binding and capability profile, the evidence an answer may carry, the input and the answer of every operation, the protocol parameters and the five provider refusals.
 
 - `Lockness.Seam.Objects` has one Haskell type for each rule family.
 - `Lockness.Seam.Codec` decodes any valid CBOR of the format and returns the object together with the bytes it was decoded from, so that re-emitting a decoded object gives back exactly those bytes. Its encoder writes the deterministic form the format README describes: shortest integers, definite lengths, map keys in canonical order.

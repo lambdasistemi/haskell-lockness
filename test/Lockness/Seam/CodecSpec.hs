@@ -528,10 +528,11 @@ outputSlices body =
 -- ---------------------------------------------------------------------
 -- Branches of the CDDL that the pinned corpus has no example for
 
-{- | The corpus has no session whose profile lists a later evidence kind and
-no outputs answer whose witness holds an asset evidence kind. These cases
-are built from examples of the corpus with the one part changed that the
-CDDL allows, and each has a minimal variant the CDDL forbids.
+{- | The corpus has a session whose profile lists every evidence kind and an
+outputs answer whose witness holds both asset evidence kinds, but none whose
+profile lists only the later kinds. That case is built from an example of
+the corpus with the one part changed that the CDDL allows, and each case
+here has a minimal variant the CDDL forbids.
 -}
 uncoveredBranches :: Corpus -> Spec
 uncoveredBranches corpus = do
@@ -587,28 +588,6 @@ validBranches =
         ( "a profile that lists the later kinds"
         , "valid/session-bound.cbor"
         , evidenceList ["protocol-parameters", "era-history"]
-        )
-    ,
-        ( "a profile that lists every kind"
-        , "valid/session-bound.cbor"
-        , evidenceList
-            [ "address-membership"
-            , "address-completeness"
-            , "asset-membership"
-            , "asset-completeness"
-            , "protocol-parameters"
-            , "era-history"
-            ]
-        )
-    ,
-        ( "an outputs witness of asset membership"
-        , "valid/answer-outputs-bound-witness.cbor"
-        , witnessKind "asset-membership"
-        )
-    ,
-        ( "an outputs witness of asset completeness"
-        , "valid/answer-outputs-bound-witness.cbor"
-        , witnessKind "asset-completeness"
         )
     ]
 
