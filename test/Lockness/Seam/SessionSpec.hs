@@ -2,7 +2,8 @@
 
 module Lockness.Seam.SessionSpec (spec) where
 
-import Control.Concurrent (forkIO, throwTo)
+import Control.Concurrent (forkIO, threadDelay, throwTo, yield)
+import Control.Concurrent.Chan (newChan, readChan, writeChan)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception
     ( AsyncException (ThreadKilled)
@@ -12,8 +13,9 @@ import Control.Exception
     , throwIO
     , try
     )
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, replicateM_, void)
 import Data.ByteString qualified as BS
+import Data.Either (isLeft, isRight)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
@@ -24,6 +26,7 @@ import Lockness.Seam.Memory
 import Lockness.Seam.Objects
 import Lockness.Seam.Session
 import System.IO.Unsafe (unsafePerformIO)
+import System.Timeout (timeout)
 import Test.Hspec
     ( Spec
     , describe
@@ -514,6 +517,86 @@ release fixtures = do
             takeMVar done
             releases p >>= (`shouldBe` 1)
             requestsReceived p >>= (`shouldBe` [])
+    it
+        "a read in flight when the scope ends completes before the session is released"
+        $ do
+            entered <- newEmptyMVar
+            unblock <- newEmptyMVar
+            done <- newEmptyMVar
+            result <- newEmptyMVar
+            p <-
+                memory
+                    script
+                        { scriptDuring = putMVar entered () >> takeMVar unblock
+                        }
+            _ <-
+                forkIO $
+                    void
+                        ( openSession needNothing (memoryProvider p) acquireLatest $ \seam -> do
+                            _ <- forkIO (ask seam tipRequest >>= putMVar result)
+                            takeMVar entered
+                        )
+                        `finally` putMVar done ()
+            threadDelay 100000
+            putMVar unblock ()
+            within (takeMVar done)
+            read' <- within (takeMVar result)
+            isRight read' `shouldBe` True
+            events p
+                >>= ( `shouldBe`
+                        [ Acquired
+                        , Requested (Just OperationTip)
+                        , Answered (Just OperationTip)
+                        , Released
+                        ]
+                    )
+            releases p >>= (`shouldBe` 1)
+    it
+        "a read that starts after the scope has ended is refused and never reaches the exchange"
+        $ do
+            gate <- newEmptyMVar
+            result <- newEmptyMVar
+            p <- memory script
+            _ <-
+                openSession needNothing (memoryProvider p) acquireLatest $ \seam ->
+                    void $
+                        forkIO (takeMVar gate >> ask seam tipRequest >>= putMVar result)
+            putMVar gate ()
+            read' <- within (takeMVar result)
+            isLeft read' `shouldBe` True
+            events p >>= (`shouldBe` [Acquired, Released])
+    it "reads of one session do not wait for each other" $ do
+        entered <- newChan
+        unblock <- newChan
+        results <- newEmptyMVar
+        p <-
+            memory
+                script{scriptDuring = writeChan entered () >> readChan unblock}
+        _ <-
+            openSession needNothing (memoryProvider p) acquireLatest $ \seam -> do
+                forM_ [1, 2 :: Int] $ \_ ->
+                    forkIO (ask seam tipRequest >>= putMVar results)
+                -- both reads are inside the provider at the same time
+                forM_ [1, 2 :: Int] $ \_ -> within (readChan entered)
+                forM_ [1, 2 :: Int] $ \_ -> writeChan unblock ()
+                forM_ [1, 2 :: Int] $ \_ ->
+                    within (takeMVar results) >>= (\r -> isRight r `shouldBe` True)
+        releases p >>= (`shouldBe` 1)
+    it "reads on other threads and the end of the scope never interleave" $
+        replicateM_ 200 $ do
+            p <- memory script
+            finished <- newEmptyMVar
+            _ <-
+                openSession needNothing (memoryProvider p) acquireLatest $ \seam ->
+                    forM_ [1, 2, 3 :: Int] $ \_ ->
+                        forkIO $ do
+                            replicateM_ 5 (yield >> ask seam tipRequest)
+                            putMVar finished ()
+            replicateM_ 3 (within (takeMVar finished))
+            seen <- events p
+            let afterRelease = drop 1 (dropWhile (/= Released) seen)
+            filter isRequest afterRelease `shouldBe` []
+            length (filter (== Released) seen) `shouldBe` 1
     it "control: a session opened and used is released once" $ do
         p <- memory script
         _ <-
@@ -577,3 +660,17 @@ namedPoint fixtures = do
         unboundSeen <- opening (script (fixtureLayerZero fixtures)) False []
         seenOutcome boundSeen `shouldBe` Right (Just asked)
         seenOutcome unboundSeen `shouldBe` Right Nothing
+
+-- | Wait for something, and fail instead of waiting for ever.
+within :: IO a -> IO a
+within action =
+    timeout 10000000 action
+        >>= maybe (fail "nothing happened in ten seconds") pure
+
+isRequest :: Event -> Bool
+isRequest = \case
+    Requested _ -> True
+    _ -> False
+
+tipRequest :: Request
+tipRequest = RequestTip TipRequest

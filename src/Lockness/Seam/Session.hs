@@ -62,8 +62,17 @@ module Lockness.Seam.Session
     , NetworkTimeAnswerOf
     ) where
 
+import Control.Concurrent.STM
+    ( TVar
+    , atomically
+    , modifyTVar'
+    , newTVarIO
+    , readTVar
+    , retry
+    , writeTVar
+    )
 import Control.Exception (bracket)
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Control.Monad (when)
 import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
@@ -251,7 +260,7 @@ openSession
        )
     -> IO (Either OpenRefusal a)
 openSession requirement provider acquisition use = do
-    ended <- newIORef False
+    ended <- newScope
     -- from the moment the provider hands a session over, it is released
     -- once, whichever way the code below ends
     bracket (providerAcquire provider acquisition) (release ended) $ \case
@@ -270,7 +279,7 @@ openSession requirement provider acquisition use = do
     release ended = \case
         Left _ -> pure ()
         Right (_, exchange) -> do
-            writeIORef ended True
+            endScope ended
             exchangeRelease exchange
     decide
         :: SBool b
@@ -279,7 +288,7 @@ openSession requirement provider acquisition use = do
         -> BindingOf ('Profile b ks)
         -> Session
         -> Exchange
-        -> IORef Bool
+        -> Scope
         -> IO (Either OpenRefusal a)
     decide binds kinds profile bound session exchange ended =
         case satisfy requirement binds kinds of
@@ -292,13 +301,13 @@ openSession requirement provider acquisition use = do
 
 data Context = Context
     { contextSession :: Session
-    , contextEnded :: IORef Bool
+    , contextScope :: Scope
     }
 
 assemble
     :: Session
     -> Exchange
-    -> IORef Bool
+    -> Scope
     -> SProfile p
     -> BindingOf p
     -> Seam p
@@ -367,11 +376,11 @@ reading
        )
     -> request
     -> Reading (OperationAnswer value witness')
-reading Context{contextSession, contextEnded} call check request = do
-    over <- readIORef contextEnded
-    if over
-        then pure (Left (Refused (sessionOver contextSession)))
-        else do
+reading Context{contextSession, contextScope} call check request =
+    withRead
+        contextScope
+        (pure (Left (Refused (sessionOver contextSession))))
+        $ do
             answered <- call request
             pure $ case answered of
                 Left refusal -> Left (Refused refusal)
@@ -442,3 +451,41 @@ boundElsewhere Acquisition{acquireAt} Session{sessionBinding} =
         AtPoint asked
             | sessionBinding == Bound asked -> Nothing
             | otherwise -> Just (AcquiredElsewhere asked sessionBinding)
+
+-- ---------------------------------------------------------------------
+-- The scope of a session
+
+{- | Whether a session is open and how many reads are inside the provider.
+Ending the scope and a read are ordered by it: a read that is admitted
+completes before the session is released, and a read that is not admitted
+is refused without touching the provider.
+-}
+data Scope = Scope
+    { scopeOpen :: TVar Bool
+    , scopeReading :: TVar Int
+    }
+
+newScope :: IO Scope
+newScope = Scope <$> newTVarIO True <*> newTVarIO 0
+
+{- | End the scope: refuse every read that has not started, then wait for
+the reads that have, which complete first.
+-}
+endScope :: Scope -> IO ()
+endScope Scope{scopeOpen, scopeReading} = do
+    atomically (writeTVar scopeOpen False)
+    atomically (readTVar scopeReading >>= \n -> when (n /= 0) retry)
+
+{- | Run a read inside the scope, or the refusal when the scope is over. The
+read is counted from before it starts to after it ends, however it ends.
+-}
+withRead :: Scope -> IO a -> IO a -> IO a
+withRead Scope{scopeOpen, scopeReading} over run =
+    bracket admit leave $ \admitted -> if admitted then run else over
+  where
+    admit = atomically $ do
+        open <- readTVar scopeOpen
+        when open (modifyTVar' scopeReading (+ 1))
+        pure open
+    leave admitted =
+        when admitted (atomically (modifyTVar' scopeReading (subtract 1)))

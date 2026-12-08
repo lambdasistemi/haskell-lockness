@@ -28,6 +28,8 @@ module Lockness.Seam.Memory
     , answerFrom
     , Memory (..)
     , memory
+    , Event (..)
+    , events
     , requestsReceived
     , acquisitionsReceived
     , releases
@@ -38,7 +40,7 @@ module Lockness.Seam.Memory
     ) where
 
 import Control.Monad (forM)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.List.NonEmpty (NonEmpty)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -205,6 +207,10 @@ data Script = Script
     -- ^ refuse every acquisition with this
     , scriptAnswers :: [(OperationName, Answer)]
     -- ^ the answer of each operation; the session id is the session's
+    , scriptDuring :: IO ()
+    {- ^ run inside every request, after it is recorded and before it is
+    answered: a provider that takes its time
+    -}
     }
 
 {- | A script that answers every operation with the fixture answer, naming
@@ -215,6 +221,7 @@ scriptFor fixtures session =
     Script
         { scriptSession = session
         , scriptAcquisition = Nothing
+        , scriptDuring = pure ()
         , scriptAnswers =
             [ (operation, withSessionId (sessionId session) answer)
             | (operation, answer) <- fixtureAnswers fixtures
@@ -245,6 +252,7 @@ data Memory = Memory
     , memoryAcquired :: IORef [Acquisition]
     , memoryReceived :: IORef [Request]
     , memoryReleased :: IORef Int
+    , memoryEvents :: IORef [Event]
     }
 
 -- | The operation requests a provider received, in order.
@@ -254,6 +262,18 @@ requestsReceived = fmap reverse . readIORef . memoryReceived
 -- | The acquisitions a provider received, in order.
 acquisitionsReceived :: Memory -> IO [Acquisition]
 acquisitionsReceived = fmap reverse . readIORef . memoryAcquired
+
+-- | What happened at a provider, in order.
+data Event
+    = Acquired
+    | Requested (Maybe OperationName)
+    | Answered (Maybe OperationName)
+    | Released
+    deriving stock (Eq, Show)
+
+-- | Everything that happened at a provider, in order.
+events :: Memory -> IO [Event]
+events = fmap reverse . readIORef . memoryEvents
 
 -- | How many times a provider was told a session is over.
 releases :: Memory -> IO Int
@@ -265,13 +285,19 @@ memory script = do
     acquired <- newIORef []
     received <- newIORef []
     released <- newIORef 0
+    logged <- newIORef []
+    let push ref x = atomicModifyIORef' ref (\xs -> (x : xs, ()))
+        note = push logged
     let serve
             :: (request -> Request)
             -> (Answer -> Maybe answer)
             -> request
             -> IO (Either Refusal answer)
         serve wrap select request = do
-            modifyIORef' received (wrap request :)
+            push received (wrap request)
+            note (Requested (operationOf (wrap request)))
+            scriptDuring script
+            note (Answered (operationOf (wrap request)))
             pure $ case lookup' (wrap request) of
                 Nothing ->
                     Left
@@ -331,12 +357,14 @@ memory script = do
                     serve RequestLineage $ \case
                         AnswerLineage a -> Just a
                         _ -> Nothing
-                , exchangeRelease = modifyIORef' released (+ 1)
+                , exchangeRelease =
+                    note Released >> atomicModifyIORef' released (\n -> (n + 1, ()))
                 }
         provider =
             Provider
                 { providerAcquire = \acquisition -> do
-                    modifyIORef' acquired (acquisition :)
+                    push acquired acquisition
+                    note Acquired
                     pure $ case scriptAcquisition script of
                         Just refusal -> Left refusal
                         Nothing -> Right (scriptSession script, exchange)
@@ -347,6 +375,7 @@ memory script = do
             , memoryAcquired = acquired
             , memoryReceived = received
             , memoryReleased = released
+            , memoryEvents = logged
             }
 
 -- | The witness of an answer as the provider served it.
