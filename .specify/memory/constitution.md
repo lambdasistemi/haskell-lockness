@@ -1,50 +1,36 @@
-# [PROJECT_NAME] Constitution
-<!-- Example: Spec Constitution, TaskFlow Constitution, etc. -->
+# haskell-lockness-client constitution
 
-## Core Principles
+## Purpose
 
-### [PRINCIPLE_1_NAME]
-<!-- Example: I. Library-First -->
-[PRINCIPLE_1_DESCRIPTION]
-<!-- Example: Every feature starts as a standalone library; Libraries must be self-contained, independently testable, documented; Clear purpose required - no organizational-only libraries -->
+This repository is the Haskell client of the Lockness chain-reading seam. It is a data provider for Haskell applications: it encodes and decodes the Lockness data format, exposes the seam's operations as a typed Haskell interface, and reaches each ledger provider through its own backend. Singular and cardano-keri read the chain only through it.
 
-### [PRINCIPLE_2_NAME]
-<!-- Example: II. CLI Interface -->
-[PRINCIPLE_2_DESCRIPTION]
-<!-- Example: Every library exposes functionality via CLI; Text in/out protocol: stdin/args → stdout, errors → stderr; Support JSON + human-readable formats -->
+The seam itself, its operations and its data format, is defined in [Lockness](https://github.com/lambdasistemi/lockness) ([issue 43](https://github.com/lambdasistemi/lockness/issues/43)). This repository implements that definition; it does not own it.
 
-### [PRINCIPLE_3_NAME]
-<!-- Example: III. Test-First (NON-NEGOTIABLE) -->
-[PRINCIPLE_3_DESCRIPTION]
-<!-- Example: TDD mandatory: Tests written → User approved → Tests fail → Then implement; Red-Green-Refactor cycle strictly enforced -->
+## Core principles
 
-### [PRINCIPLE_4_NAME]
-<!-- Example: IV. Integration Testing -->
-[PRINCIPLE_4_DESCRIPTION]
-<!-- Example: Focus areas requiring integration tests: New library contract tests, Contract changes, Inter-service communication, Shared schemas -->
+1. **Documentation, specifications, vision and acceptance outrank implementation.** Code is regenerable from a good record; the record is not regenerable from code. Every change ships its documentation in the same diff. Acceptance is written in user-visible terms before code. When scope is cut, implementation is cut, never the record.
 
-### [PRINCIPLE_5_NAME]
-<!-- Example: V. Observability, VI. Versioning & Breaking Changes, VII. Simplicity -->
-[PRINCIPLE_5_DESCRIPTION]
-<!-- Example: Text I/O ensures debuggability; Structured logging required; Or: MAJOR.MINOR.BUILD format; Or: Start simple, YAGNI principles -->
+2. **Lockness is the authority.** Every operation, every encoded object and every refusal corresponds to a definition in Lockness. A need the Lockness definition does not cover goes to Lockness first, as an issue with evidence; it is never invented here. A divergence between this code and Lockness is a defect in this code until Lockness changes.
 
-## [SECTION_2_NAME]
-<!-- Example: Additional Constraints, Security Requirements, Performance Standards, etc. -->
+3. **Encoding is exact.** Decoding then encoding any object reproduces the original bytes. Bytes the format carries as received (outputs, datums, witnesses, proofs, signed messages) are never re-encoded. Every decoder ships with examples it must reject, and the Lockness example corpus is part of the test suite.
 
-[SECTION_2_CONTENT]
-<!-- Example: Technology stack requirements, compliance standards, deployment policies, etc. -->
+4. **A data provider, not a verifier.** The client carries every answer with its evidence, untouched, to the consumer. It never classifies an answer as verified, never upgrades an unverified answer, and never drops or alters evidence. Verification and the trust policy belong to the consumer.
 
-## [SECTION_3_NAME]
-<!-- Example: Development Workflow, Review Process, Quality Gates, etc. -->
+5. **Capabilities are types.** A provider declares its capability profile: whether a session can be bound to a chain point, and which evidence kinds it serves. A session is typed by that profile. Code written for any provider cannot assume a snapshot or evidence; a consumer that requires either gets a typed refusal when the session is opened, before any read. Data-dependent availability (retained points, coverage, expiry) is a run-time answer or an explicit refusal.
 
-[SECTION_3_CONTENT]
-<!-- Example: Code review requirements, testing gates, deployment approval process, etc. -->
+6. **Backends are honest about what they are.** A backend never claims a capability its provider lacks. The Koios backend is the layer-zero provider: it refuses a named chain point, its sessions are unbound, and its answers carry no evidence. A session never silently changes chain point.
+
+7. **Application independence.** The client knows ledger objects, not applications. Registry, checkpoint or any other application meaning lives in the consuming application, never here.
+
+8. **No transport in the interface.** The typed interface names operations and data, never routes, endpoints or provider wire shapes. Each provider's transport stays inside its backend.
+
+## Development
+
+- Haskell with Nix flakes; GHC 9.12.3; `just` recipes; fourmolu and hlint enforced in CI; every package passes `cabal check`.
+- Every change lands through an issue-backed pull request. Merge with a merge commit; every commit is signed.
+- Every CI check is a required status check. `just ci` runs locally what hosted CI runs.
+- Design, model correspondence, tests, CI and release are reported separately.
 
 ## Governance
-<!-- Example: Constitution supersedes all other practices; Amendments require documentation, approval, migration plan -->
 
-[GOVERNANCE_RULES]
-<!-- Example: All PRs/reviews must verify compliance; Complexity must be justified; Use [GUIDANCE_FILE] for runtime development guidance -->
-
-**Version**: [CONSTITUTION_VERSION] | **Ratified**: [RATIFICATION_DATE] | **Last Amended**: [LAST_AMENDED_DATE]
-<!-- Example: Version: 2.1.1 | Ratified: 2025-06-13 | Last Amended: 2025-07-16 -->
+This constitution changes only through a reviewed pull request that states the reason. A change to the seam's operations or data format is made in Lockness first and followed here; never the reverse.
