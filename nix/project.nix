@@ -1,4 +1,8 @@
-{ CHaP, pkgs }:
+{
+  CHaP,
+  pkgs,
+  lockness,
+}:
 pkgs.haskell-nix.cabalProject' (
   { pkgs, ... }:
   {
@@ -28,6 +32,10 @@ pkgs.haskell-nix.cabalProject' (
       # configuration without remote repositories, so `cabal build` needs
       # no network and no package index in an empty home directory.
       exactDeps = true;
+      # The test suite reads the Lockness example corpus from this directory.
+      shellHook = ''
+        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v1
+      '';
       tools = {
         cabal = { };
       };

@@ -4,6 +4,7 @@
 {
   pkgs,
   components,
+  lockness,
   src,
 }:
 let
@@ -11,6 +12,7 @@ let
     unit-tests = {
       runtimeInputs = [ ];
       text = ''
+        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v1
         ${pkgs.lib.getExe components.tests.unit-tests}
       '';
     };

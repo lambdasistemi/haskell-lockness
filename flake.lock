@@ -535,6 +535,23 @@
         "type": "github"
       }
     },
+    "lockness": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796763944,
+        "narHash": "sha256-NEDHczfGbV9IVENU3VYIJzmTESoENilv5QNDPAm/TNY=",
+        "owner": "lambdasistemi",
+        "repo": "lockness",
+        "rev": "33a372b0d0dd11865eb6edad9fcc498b2ef8996f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "lambdasistemi",
+        "repo": "lockness",
+        "rev": "33a372b0d0dd11865eb6edad9fcc498b2ef8996f",
+        "type": "github"
+      }
+    },
     "nixpkgs-2305": {
       "locked": {
         "lastModified": 1705033721,
@@ -671,6 +688,7 @@
         "hackageNix": "hackageNix",
         "haskellNix": "haskellNix",
         "iohkNix": "iohkNix",
+        "lockness": "lockness",
         "nixpkgs": [
           "haskellNix",
           "nixpkgs-unstable"
