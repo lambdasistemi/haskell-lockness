@@ -1,4 +1,4 @@
-# Working in haskell-lockness-client
+# Working in haskell-lockness
 
 Read README.md and .specify/memory/constitution.md before proposing changes.
 
