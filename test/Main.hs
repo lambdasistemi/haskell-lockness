@@ -1,7 +1,8 @@
 module Main (main) where
 
-import Lockness.SeamSpec (spec)
+import Lockness.Seam.CodecSpec qualified as CodecSpec
+import Lockness.SeamSpec qualified as SeamSpec
 import Test.Hspec (hspec)
 
 main :: IO ()
-main = hspec spec
+main = hspec (SeamSpec.spec >> CodecSpec.spec)

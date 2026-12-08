@@ -21,9 +21,21 @@ This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-
 
 [Singular](https://github.com/lambdasistemi/singular) and [cardano-keri](https://github.com/lambdasistemi/cardano-keri) read the chain only through this library.
 
+## Data format
+
+The library encodes and decodes every object of the Lockness seam data format, version one (`contracts/seam/v1/seam.cddl` of Lockness, pinned at commit `33a372b0d0dd11865eb6edad9fcc498b2ef8996f`): the session with its binding and capability profile, the evidence an answer may carry, the input and the answer of every operation, the protocol parameters and the five provider refusals.
+
+- `Lockness.Seam.Objects` has one Haskell type for each rule family.
+- `Lockness.Seam.Codec` decodes any valid CBOR of the format and returns the object together with the bytes it was decoded from, so that re-emitting a decoded object gives back exactly those bytes. Its encoder writes the deterministic form the format README describes: shortest integers, definite lengths, map keys in canonical order.
+- Ledger bytes (outputs, transaction bodies, witness sets, auxiliary data, proofs) are kept as the received bytes and never re-encoded.
+- Records are closed maps: a key the format does not name, or a key given twice, is rejected. The decoder also makes the checks the format README lists as beyond the CDDL and one object can decide: an evidence kind listed once in a profile, a session binding that agrees with its profile, and unit intervals (the expansion rate, the treasury growth rate and the voting thresholds) whose numerator is not above their denominator. That an `inclusion` or `transactions` answer has one entry per requested id needs the request, and is checked where the request is known.
+- No type classifies an answer as verified or not: the library carries answers with their evidence to the consumer.
+
+The test suite reads the Lockness example corpus from the directory named by `LOCKNESS_SEAM_CORPUS` (the dev shell and `nix run .#unit-tests` set it to the pinned revision): every valid example decodes under its rule and re-emits its bytes, every invalid example is rejected, every listed output is a slice of its transaction body, and every valid example rewritten into other valid CBOR forms (longer integers, indefinite lengths, chunked strings, reordered maps) still decodes and re-emits its input.
+
 ## Status
 
-Build skeleton: the repository builds through a Nix flake and CI runs one job per concern. The library root module `Lockness.Seam` exports nothing yet; the [constitution](.specify/memory/constitution.md) is in place. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
+The data format is implemented. The operations as a typed interface and the Koios backend are not yet. The [constitution](.specify/memory/constitution.md) is in place. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
 
 ## Build
 

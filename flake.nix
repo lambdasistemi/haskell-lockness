@@ -23,6 +23,10 @@
       url = "github:input-output-hk/iohk-nix/0ce7cc21b9a4cfde41871ef486d01a8fafbf9627";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    lockness = {
+      url = "github:lambdasistemi/lockness/33a372b0d0dd11865eb6edad9fcc498b2ef8996f";
+      flake = false;
+    };
     CHaP = {
       url = "github:intersectmbo/cardano-haskell-packages/8479db771a3186eb326e42d8480eddc20a208275";
       flake = false;
@@ -37,6 +41,7 @@
       haskellNix,
       iohkNix,
       CHaP,
+      lockness,
       ...
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" ] (
@@ -51,11 +56,11 @@
           inherit system;
         };
 
-        project = import ./nix/project.nix { inherit CHaP pkgs; };
+        project = import ./nix/project.nix { inherit CHaP pkgs lockness; };
         components = project.hsPkgs.haskell-lockness.components;
 
         allChecks = import ./nix/checks.nix {
-          inherit pkgs components;
+          inherit pkgs components lockness;
           src = ./.;
         };
       in
