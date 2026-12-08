@@ -73,6 +73,7 @@ import Control.Concurrent.STM
     )
 import Control.Exception (bracket)
 import Control.Monad (when)
+import Crypto.Hash (Blake2b_256, Digest, digestFromByteString, hash)
 import Data.List.NonEmpty (NonEmpty)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
@@ -128,10 +129,13 @@ import Lockness.Seam.Objects
     , SessionEndedRefusal (..)
     , TipAnswer
     , TipRequest
+    , TransactionBody (..)
     , TransactionsAnswer
     , TransactionsRequest (..)
     , TreeEvidence (..)
     , TreeEvidenceKind (..)
+    , TxId (..)
+    , TxMaterial (..)
     , UnavailablePointRefusal (..)
     )
 import Lockness.Seam.Objects qualified as Objects
@@ -169,6 +173,11 @@ data ReadRefusal
       answered
       -}
       WrongEntryCount OperationName Int Int
+    | {- | a @transactions@ answer whose body at a position does not hash to
+      the id requested at that position: the operation and the position,
+      from zero
+      -}
+      EntryNotAsked OperationName Int
     | -- | the answer carries evidence of a kind the profile does not declare
       UndeclaredEvidence EvidenceKind
     deriving stock (Eq, Show)
@@ -349,7 +358,14 @@ assemble session exchange ended profile bound =
             reading
                 context
                 (exchangeTransactions exchange)
-                (entries OperationTransactions (NE.length . transactionsTxIds))
+                ( \request answer ->
+                    entries
+                        OperationTransactions
+                        (NE.length . transactionsTxIds)
+                        request
+                        answer
+                        >>= bodiesAsked request
+                )
         , lineage =
             reading context (exchangeLineage exchange) (const Right)
         }
@@ -489,3 +505,27 @@ withRead Scope{scopeOpen, scopeReading} over run =
         pure open
     leave admitted =
         when admitted (atomically (modifyTVar' scopeReading (subtract 1)))
+
+{- | The body of each transaction answered hashes to the id requested at its
+position: the format defines a transaction id as the blake2b-256 hash of the
+body, so this checks that the provider answered what was asked. It says
+nothing of whether the transaction is valid or in the chain.
+-}
+bodiesAsked
+    :: TransactionsRequest
+    -> TransactionsAnswer
+    -> Either ReadRefusal TransactionsAnswer
+bodiesAsked request answer =
+    case [ position
+         | (position, TxId asked, material) <-
+            zip3
+                [0 ..]
+                (NE.toList (transactionsTxIds request))
+                (NE.toList (answerValue answer))
+         , not (hashesTo asked (txBody material))
+         ] of
+        position : _ -> Left (EntryNotAsked OperationTransactions position)
+        [] -> Right answer
+  where
+    hashesTo asked (TransactionBody body) =
+        digestFromByteString asked == Just (hash body :: Digest Blake2b_256)

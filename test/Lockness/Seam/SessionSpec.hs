@@ -259,6 +259,49 @@ rules fixtures = do
             (result, _, _) <- inSession script (`ask` request)
             result `shouldBe` Right (Left (Refused refusal))
     it
+        "a transactions answer is refused unless each body hashes to the id requested at its position"
+        $ do
+            let script = scriptOf everything
+                (request, answer) =
+                    case ( requestFor fixtures OperationTransactions
+                         , answerFrom script OperationTransactions
+                         ) of
+                        (RequestTransactions r, AnswerTransactions a) -> (r, a)
+                        _ -> error "the corpus has no transactions pair"
+                serving a =
+                    script
+                        { scriptAnswers =
+                            (OperationTransactions, AnswerTransactions a)
+                                : filter
+                                    ((/= OperationTransactions) . fst)
+                                    (scriptAnswers script)
+                        }
+                asking r a = do
+                    (result, _, _) <-
+                        inSession (serving a) (`ask` RequestTransactions r)
+                    pure result
+                reversedAnswer =
+                    answer{answerValue = NE.reverse (answerValue answer)}
+                reversedRequest =
+                    request{transactionsTxIds = NE.reverse (transactionsTxIds request)}
+                doubled =
+                    answer
+                        { answerValue =
+                            NE.head (answerValue answer)
+                                :| [NE.head (answerValue answer)]
+                        }
+            NE.length (transactionsTxIds request) `shouldBe` 2
+            asking request answer
+                >>= (`shouldBe` Right (Right (AnswerTransactions answer)))
+            asking request reversedAnswer
+                >>= (`shouldBe` Right (Left (EntryNotAsked OperationTransactions 0)))
+            asking reversedRequest answer
+                >>= (`shouldBe` Right (Left (EntryNotAsked OperationTransactions 0)))
+            asking reversedRequest reversedAnswer
+                >>= (`shouldBe` Right (Right (AnswerTransactions reversedAnswer)))
+            asking request doubled
+                >>= (`shouldBe` Right (Left (EntryNotAsked OperationTransactions 1)))
+    it
         "an inclusion or transactions answer needs one entry per requested id"
         $ forM_ [OperationInclusion, OperationTransactions]
         $ \operation -> do
