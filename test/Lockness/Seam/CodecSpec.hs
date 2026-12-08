@@ -9,15 +9,18 @@ import Codec.CBOR.Decoding
     )
 import Codec.CBOR.Read (deserialiseFromBytes)
 import Codec.CBOR.Term (Term (..), decodeTerm)
+import Control.Exception (finally)
 import Control.Monad (replicateM, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Either (fromLeft)
 import Data.Foldable (for_)
-import Data.List (sort)
+import Data.List (isInfixOf, sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word64)
 import Lockness.Seam.Codec
     ( AnyObject (..)
     , Codec
@@ -43,9 +46,9 @@ import Lockness.Seam.Objects
     )
 import Lockness.Seam.Rewrite (bignumForms, rewrite, taggedForms)
 import System.Directory
-    ( createDirectoryIfMissing
+    ( createDirectory
+    , createDirectoryIfMissing
     , getTemporaryDirectory
-    , removeDirectoryRecursive
     , removePathForcibly
     )
 import System.Environment (lookupEnv)
@@ -57,11 +60,15 @@ import Test.Hspec
     , it
     , runIO
     , shouldBe
+    , shouldContain
     , shouldNotBe
+    , shouldSatisfy
     )
 import Test.Hspec.QuickCheck (modifyMaxSuccess)
 import Test.QuickCheck
-    ( counterexample
+    ( Gen
+    , arbitrary
+    , counterexample
     , forAll
     , generate
     , property
@@ -194,33 +201,32 @@ coverage loaded = do
             problems = corpusProblems manifest
         it "accepts a consistent corpus" $
             problems files rules `shouldBe` []
-        it "reports an unset variable" $ do
+        it "refuses an unset variable" $ do
             result <- loadCorpusFrom Nothing
-            either (const (pure ())) (const (expectationFailure "loaded")) result
-        it "reports a missing directory" $ do
+            refusal result `shouldContain` corpusVariable
+        it "refuses a missing directory" $ do
             result <- loadCorpusFrom (Just "/nonexistent/lockness/corpus")
-            either (const (pure ())) (const (expectationFailure "loaded")) result
-        it "reports an empty directory" $ do
-            tmp <- getTemporaryDirectory
-            let dir = tmp </> "lockness-empty-corpus"
-            createDirectoryIfMissing True dir
-            result <- loadCorpusFrom (Just dir)
-            removeDirectoryRecursive dir
-            either (const (pure ())) (const (expectationFailure "loaded")) result
+            refusal result `shouldContain` "is not a directory"
+        it "refuses an empty directory" $
+            withTemporaryDirectory "empty" $ \dir -> do
+                result <- loadCorpusFrom (Just dir)
+                refusal result `shouldContain` "manifest.json"
         it "reports a directory without examples" $
-            problems [] rules `shouldNotBe` []
+            problems [] rules `shouldSatisfy` mentions "no example file"
         it "reports an example file the manifest does not list" $
             problems ("valid/c.cbor" : "valid/c.diag" : files) rules
-                `shouldNotBe` []
+                `shouldSatisfy` mentions "valid/c.cbor"
         it "reports a manifest entry without a file" $
-            problems (filter (/= "valid/a.cbor") files) rules `shouldNotBe` []
+            problems (filter (/= "valid/a.cbor") files) rules
+                `shouldSatisfy` mentions "valid/a.cbor"
         it "reports a binary without its rendering" $
-            problems (filter (/= "valid/a.diag") files) rules `shouldNotBe` []
+            problems (filter (/= "valid/a.diag") files) rules
+                `shouldSatisfy` mentions "valid/a.cbor"
         it "reports a rule without a decoder" $
-            problems files ["answer"] `shouldNotBe` []
+            problems files ["answer"] `shouldSatisfy` mentions "tip-answer"
         it "reports a manifest that lists nothing" $
             corpusProblems (manifest{manifestExamples = []}) files rules
-                `shouldNotBe` []
+                `shouldSatisfy` mentions "lists no example"
         it "reads every alternative of a union, the first on its own line" $
             unionAlternatives
                 "answer =\n    one-answer\n  / two-answer ; two\n  / three-answer\n\nother = 1\n"
@@ -233,36 +239,59 @@ coverage loaded = do
                 `shouldBe` ["one-answer", "two-answer"]
         it "reports a file outside valid and invalid" $
             problems ("orphan.cbor" : "orphan.diag" : files) rules
-                `shouldNotBe` []
+                `shouldSatisfy` mentions "orphan.cbor"
         it "reports a file that is neither binary nor rendering" $
-            problems ("valid/notes.txt" : files) rules `shouldNotBe` []
-        describe "a corpus directory with a file added" $ do
-            for_
+            problems ("valid/notes.txt" : files) rules
+                `shouldSatisfy` mentions "valid/notes.txt"
+        describe "a corpus directory with a file added"
+            $ for_
                 ["orphan.cbor", "extra/orphan.cbor", "valid/orphan.txt", "notes.txt"]
-                $ \added ->
-                    it ("reports " <> added) $ do
-                        real <- lookupEnv corpusVariable
-                        case real of
-                            Nothing -> expectationFailure (corpusVariable <> " is not set")
-                            Just dir -> do
-                                tmp <- getTemporaryDirectory
-                                let copy = tmp </> "lockness-damaged-corpus"
-                                removePathForcibly copy
-                                copyTree dir copy
-                                createDirectoryIfMissing
-                                    True
-                                    (takeDirectory (copy </> "examples" </> added))
-                                BS.writeFile (copy </> "examples" </> added) (BS.pack [0xf6])
-                                result <- loadCorpusFrom (Just copy)
-                                removePathForcibly copy
-                                case result of
-                                    Left _ -> pure ()
-                                    Right damaged ->
-                                        corpusProblems
-                                            (corpusManifest damaged)
-                                            (corpusFiles damaged)
-                                            ruleNames
-                                            `shouldNotBe` []
+            $ \added ->
+                it ("reports " <> added) $ do
+                    real <- lookupEnv corpusVariable
+                    source <-
+                        maybe
+                            ( expectationFailure (corpusVariable <> " is not set")
+                                >> fail "no corpus"
+                            )
+                            pure
+                            real
+                    withTemporaryDirectory "damaged" $ \copy -> do
+                        copyTree source copy
+                        createDirectoryIfMissing
+                            True
+                            (takeDirectory (copy </> "examples" </> added))
+                        BS.writeFile (copy </> "examples" </> added) (BS.pack [0xf6])
+                        result <- loadCorpusFrom (Just copy)
+                        case result of
+                            Left err ->
+                                expectationFailure ("the damaged corpus did not load: " <> err)
+                            Right damaged ->
+                                corpusProblems
+                                    (corpusManifest damaged)
+                                    (corpusFiles damaged)
+                                    ruleNames
+                                    `shouldSatisfy` mentions added
+
+-- | The refusal of a load that must fail; a load that succeeds is an error.
+refusal :: Either String a -> String
+refusal = fromLeft "the corpus loaded"
+
+-- | Some problem names the given path or phrase.
+mentions :: String -> [String] -> Bool
+mentions needle = any (needle `isInfixOf`)
+
+{- | Run an action in a directory created for it, with a name no other run
+shares. The directory is created here (creation fails if the path exists),
+so what is removed afterwards is only what this call made.
+-}
+withTemporaryDirectory :: String -> (FilePath -> IO a) -> IO a
+withTemporaryDirectory label action = do
+    tmp <- getTemporaryDirectory
+    unique <- generate (arbitrary :: Gen Word64)
+    let dir = tmp </> ("lockness-" <> label <> "-" <> show unique)
+    createDirectory dir
+    action dir `finally` removePathForcibly dir
 
 -- ---------------------------------------------------------------------
 -- Row negatives-rejected
