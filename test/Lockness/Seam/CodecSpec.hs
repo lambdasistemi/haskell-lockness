@@ -76,6 +76,7 @@ spec = describe "Lockness.Seam.Codec" $ do
         describe "coverage" (coverage loaded)
         describe "negative" (withCorpus loaded negative)
     describe "ledger bytes" (withCorpus loaded ledgerBytes)
+    describe "uncovered branches" (withCorpus loaded uncoveredBranches)
 
 -- | A group that needs the corpus fails, as a test, when there is none.
 withCorpus :: Either String Corpus -> (Corpus -> Spec) -> Spec
@@ -494,3 +495,119 @@ outputSlices body =
                     pure (fromIntegral start, fromIntegral end)
                 go (n - 1) spans
             else decodeTerm >> go (n - 1) found
+
+-- ---------------------------------------------------------------------
+-- Branches of the CDDL that the pinned corpus has no example for
+
+{- | The corpus has no session whose profile lists a later evidence kind and
+no outputs answer whose witness holds an asset evidence kind. These cases
+are built from examples of the corpus with the one part changed that the
+CDDL allows, and each has a minimal variant the CDDL forbids.
+-}
+uncoveredBranches :: Corpus -> Spec
+uncoveredBranches corpus = do
+    describe "valid" $
+        for_ validBranches $ \(name, base, edit) ->
+            it name $ do
+                (rule, bytes) <- variant corpus base edit
+                object <- orFail (decodeUnder rule bytes)
+                case object of
+                    AnyObject _ received -> reemit received `shouldBe` bytes
+                encodeAny object `shouldBe` bytes
+    describe "invalid" $
+        for_ invalidBranches $ \(name, base, edit) ->
+            it name $ do
+                (rule, bytes) <- variant corpus base edit
+                accepted rule bytes `shouldBe` False
+
+-- | An example of the corpus with one edit, its rule and its new bytes.
+variant
+    :: Corpus
+    -> FilePath
+    -> (Term -> Either String Term)
+    -> IO (Text, ByteString)
+variant corpus base edit = do
+    example <- case filter
+        ((== base) . examplePath)
+        (manifestExamples (corpusManifest corpus)) of
+        (e : _) -> pure e
+        [] -> expectationFailure ("no example " <> base) >> fail base
+    bytes <- orFail (bytesOf corpus base)
+    _ <- orFail (decodeUnder (exampleRule example) bytes)
+    edited <- writeTerm <$> orFail (readTerm bytes >>= edit)
+    edited `shouldNotBe` bytes
+    pure (exampleRule example, edited)
+
+evidenceList :: [Text] -> Term -> Either String Term
+evidenceList kinds = editAt ["profile", "evidence"] (const (TList (map TString kinds)))
+
+witnessKind :: Text -> Term -> Either String Term
+witnessKind kind = editAt ["witness"] $ \case
+    TList (TMap pairs : rest) ->
+        TList
+            ( TMap
+                [ (k, if k == TString "kind" then TString kind else v) | (k, v) <- pairs
+                ]
+                : rest
+            )
+    other -> other
+
+validBranches :: [(String, FilePath, Term -> Either String Term)]
+validBranches =
+    [
+        ( "a profile that lists the later kinds"
+        , "valid/session-bound.cbor"
+        , evidenceList ["protocol-parameters", "era-history"]
+        )
+    ,
+        ( "a profile that lists every kind"
+        , "valid/session-bound.cbor"
+        , evidenceList
+            [ "address-membership"
+            , "address-completeness"
+            , "asset-membership"
+            , "asset-completeness"
+            , "protocol-parameters"
+            , "era-history"
+            ]
+        )
+    ,
+        ( "an outputs witness of asset membership"
+        , "valid/answer-outputs-bound-witness.cbor"
+        , witnessKind "asset-membership"
+        )
+    ,
+        ( "an outputs witness of asset completeness"
+        , "valid/answer-outputs-bound-witness.cbor"
+        , witnessKind "asset-completeness"
+        )
+    ]
+
+invalidBranches :: [(String, FilePath, Term -> Either String Term)]
+invalidBranches =
+    [
+        ( "a later kind listed twice"
+        , "valid/session-bound.cbor"
+        , evidenceList ["protocol-parameters", "protocol-parameters"]
+        )
+    ,
+        ( "a later kind in a profile that binds no points"
+        , "valid/session-layer-zero.cbor"
+        , evidenceList ["era-history"]
+        )
+    ,
+        ( "an outputs witness of protocol parameters"
+        , "valid/answer-outputs-bound-witness.cbor"
+        , witnessKind "protocol-parameters"
+        )
+    ,
+        ( "an outputs witness of the era history"
+        , "valid/answer-outputs-bound-witness.cbor"
+        , witnessKind "era-history"
+        )
+    ,
+        ( "an outputs witness of an unknown asset kind"
+        , "valid/answer-outputs-bound-witness.cbor"
+        , witnessKind "asset-nonsense"
+        )
+    ]
