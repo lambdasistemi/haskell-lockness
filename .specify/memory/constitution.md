@@ -1,8 +1,8 @@
-# haskell-lockness-client constitution
+# haskell-lockness constitution
 
 ## Purpose
 
-This repository is the Haskell client of the Lockness chain-reading seam. It is a data provider for Haskell applications: it encodes and decodes the Lockness data format, exposes the seam's operations as a typed Haskell interface, and reaches each ledger provider through its own backend. Singular and cardano-keri read the chain only through it.
+This repository is the Lockness chain-reading seam in Haskell: exactly the interface Singular and cardano-keri consume. It is a data provider for Haskell applications: it encodes and decodes the Lockness data format, exposes the seam's operations as a typed Haskell interface, and reaches each ledger provider through its own backend. Singular and cardano-keri read the chain only through it.
 
 The seam itself, its operations and its data format, is defined in [Lockness](https://github.com/lambdasistemi/lockness) ([issue 43](https://github.com/lambdasistemi/lockness/issues/43)). This repository implements that definition; it does not own it.
 
@@ -14,13 +14,13 @@ The seam itself, its operations and its data format, is defined in [Lockness](ht
 
 3. **Encoding is exact.** Decoding then encoding any object reproduces the original bytes. Bytes the format carries as received (outputs, datums, witnesses, proofs, signed messages) are never re-encoded. Every decoder ships with examples it must reject, and the Lockness example corpus is part of the test suite.
 
-4. **A data provider, not a verifier.** The client carries every answer with its evidence, untouched, to the consumer. It never classifies an answer as verified, never upgrades an unverified answer, and never drops or alters evidence. Verification and the trust policy belong to the consumer.
+4. **A data provider, not a verifier.** The library carries every answer with its evidence, untouched, to the consumer. It never classifies an answer as verified, never upgrades an unverified answer, and never drops or alters evidence. Verification and the trust policy belong to the consumer.
 
 5. **Capabilities are types.** A provider declares its capability profile: whether a session can be bound to a chain point, and which evidence kinds it serves. A session is typed by that profile. Code written for any provider cannot assume a snapshot or evidence; a consumer that requires either gets a typed refusal when the session is opened, before any read. Data-dependent availability (retained points, coverage, expiry) is a run-time answer or an explicit refusal.
 
 6. **Backends are honest about what they are.** A backend never claims a capability its provider lacks. The Koios backend is the layer-zero provider: it refuses a named chain point, its sessions are unbound, and its answers carry no evidence. A session never silently changes chain point.
 
-7. **Application independence.** The client knows ledger objects, not applications. Registry, checkpoint or any other application meaning lives in the consuming application, never here.
+7. **Application independence.** The library knows ledger objects, not applications. Registry, checkpoint or any other application meaning lives in the consuming application, never here.
 
 8. **No transport in the interface.** The typed interface names operations and data, never routes, endpoints or provider wire shapes. Each provider's transport stays inside its backend.
 

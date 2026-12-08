@@ -1,8 +1,8 @@
-# haskell-lockness-client
+# haskell-lockness
 
 As a Haskell application developer, read the Cardano chain at a selected point through one typed interface, whatever ledger provider serves it, and receive every answer with its evidence, ready for your own verification.
 
-This library is the Haskell client of the [Lockness](https://github.com/lambdasistemi/lockness) chain-reading seam. Lockness defines the seam: the operations an application may ask (open a session at a chain point, outputs by address, asset, transaction input or reference script, mint records, history, inclusion, protocol parameters, network time, tip) and the data format of their answers and evidence. This library encodes and decodes that format and exposes the operations as a Haskell interface, with one backend per provider.
+This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-reading seam in Haskell: exactly the interface Singular and cardano-keri consume. Lockness defines the seam: the operations an application may ask (open a session at a chain point, outputs by address, asset, transaction input or reference script, mint records, history, inclusion, protocol parameters, network time, tip) and the data format of their answers and evidence. This library encodes and decodes that format and exposes the operations as a Haskell interface, with one backend per provider.
 
 ## User stories
 
