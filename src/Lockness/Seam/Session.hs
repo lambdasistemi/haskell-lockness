@@ -63,8 +63,9 @@ module Lockness.Seam.Session
     ) where
 
 import Control.Exception (finally)
-import Data.IORef (IORef, newIORef, writeIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty)
+import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Lockness.Seam.Capability
     ( BindingOf
@@ -113,12 +114,14 @@ import Lockness.Seam.Objects
     , ServedNetworkAnswer
     , ServedNetworkRequest
     , Session (..)
+    , SessionEndedRefusal (..)
     , TipAnswer
     , TipRequest
     , TransactionsAnswer
     , TransactionsRequest (..)
     , TreeEvidence (..)
     , TreeEvidenceKind (..)
+    , UnavailablePointRefusal (..)
     )
 import Lockness.Seam.Objects qualified as Objects
 import Lockness.Seam.Provider (Exchange (..), Provider (..))
@@ -280,6 +283,9 @@ openSession requirement provider acquisition use = do
 -- Assembling the session
 
 data Context = Context
+    { contextSession :: Session
+    , contextEnded :: IORef Bool
+    }
 
 assemble
     :: Session
@@ -288,7 +294,7 @@ assemble
     -> SProfile p
     -> BindingOf p
     -> Seam p
-assemble session exchange _ended profile bound =
+assemble session exchange ended profile bound =
     Seam
         { seamId = sessionId session
         , seamNetwork = sessionNetwork session
@@ -321,17 +327,17 @@ assemble session exchange _ended profile bound =
             reading
                 context
                 (exchangeInclusion exchange)
-                (const Right)
+                (entries OperationInclusion (NE.length . inclusionTxIds))
         , transactions =
             reading
                 context
                 (exchangeTransactions exchange)
-                (const Right)
+                (entries OperationTransactions (NE.length . transactionsTxIds))
         , lineage =
             reading context (exchangeLineage exchange) (const Right)
         }
   where
-    context = Context
+    context = Context session ended
 
 treeEvidenceKind :: TreeEvidence -> EvidenceKind
 treeEvidenceKind evidence = case treeKind evidence of
@@ -353,11 +359,51 @@ reading
        )
     -> request
     -> Reading (OperationAnswer value witness')
-reading _ call check request = do
-    answered <- call request
-    pure $ case answered of
-        Left refusal -> Left (Refused refusal)
-        Right answer -> check request answer
+reading Context{contextSession, contextEnded} call check request = do
+    over <- readIORef contextEnded
+    if over
+        then pure (Left (Refused (sessionOver contextSession)))
+        else do
+            answered <- call request
+            pure $ case answered of
+                Left refusal -> Left (Refused refusal)
+                Right answer
+                    | answerSession answer /= sessionId contextSession ->
+                        Left
+                            ( ForeignSession
+                                (sessionId contextSession)
+                                (answerSession answer)
+                            )
+                    | otherwise -> check request answer
+
+{- | What a read of a session that is over answers: the refusal of a bound
+session echoes its point, that of an unbound session names it.
+-}
+sessionOver :: Session -> Refusal
+sessionOver Session{sessionId, sessionNetwork, sessionBinding} =
+    case sessionBinding of
+        Objects.Bound point ->
+            RefuseUnavailablePoint
+                UnavailablePointRefusal
+                    { unavailableNetwork = sessionNetwork
+                    , unavailablePoint = point
+                    }
+        Objects.Unbound ->
+            RefuseSessionEnded SessionEndedRefusal{endedSessionId = sessionId}
+
+-- | The answer has one entry per requested id.
+entries
+    :: OperationName
+    -> (request -> Int)
+    -> request
+    -> OperationAnswer (NonEmpty entry) ()
+    -> Either ReadRefusal (OperationAnswer (NonEmpty entry) ())
+entries operation requested request answer
+    | asked == answered = Right answer
+    | otherwise = Left (WrongEntryCount operation asked answered)
+  where
+    asked = requested request
+    answered = NE.length (answerValue answer)
 
 -- | Keep the witness, as evidence of the kinds the profile declares.
 evidenced

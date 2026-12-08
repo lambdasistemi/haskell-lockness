@@ -451,11 +451,20 @@ does not agree with the profile.
 -}
 reflectSession :: Session -> Either DeclarationFault Declaration
 reflectSession Session{sessionBinding, sessionProfile} =
-    Right $ case sessionBinding of
-        Bound point ->
-            withKinds (profileEvidence sessionProfile) $ \kinds ->
-                Declaration (SBound kinds) point
-        Unbound -> Declaration SUnbound ()
+    case [k | k <- profileEvidence, count k > (1 :: Int)] of
+        k : _ -> Left (EvidenceListedTwice k)
+        [] -> case (profileBindsPoints, sessionBinding) of
+            (True, Bound point) ->
+                Right $
+                    withKinds profileEvidence $
+                        \kinds -> Declaration (SBound kinds) point
+            (False, Unbound)
+                | null profileEvidence -> Right (Declaration SUnbound ())
+                | otherwise -> Left EvidenceWithoutBinding
+            _ -> Left BindingContradictsProfile
+  where
+    CapabilityProfile{profileBindsPoints, profileEvidence} = sessionProfile
+    count k = length (filter (== k) profileEvidence)
 
 withSBool :: Bool -> (forall b. SBool b -> r) -> r
 withSBool True k = k STrue
