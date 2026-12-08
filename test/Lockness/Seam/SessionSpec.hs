@@ -614,7 +614,13 @@ release fixtures = do
                             takeMVar entered
                         )
                         `finally` putMVar done ()
-            -- the read is inside the provider and the scope is waiting for it
+            -- The limit of this case: an interrupt delivered to the thread that
+            -- ends a scope while it waits for admitted reads releases the
+            -- exchange at once, and a read admitted before the end may then
+            -- reach the released exchange. Reads that do not overlap an
+            -- interrupted end are ordered, as the cases above test.
+            --
+            -- Here the read is inside the provider and the scope is waiting for it.
             threadDelay 100000
             throwTo opener ThreadKilled
             within (takeMVar done)
