@@ -29,6 +29,8 @@ module Lockness.Seam.Corpus
     , corpusProblems
     , unionOf
     , unionAlternatives
+    , definedRules
+    , copyTree
 
       -- * Editing an example
     , readTerm
@@ -52,7 +54,9 @@ import Data.Aeson
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
-import Data.List (isSuffixOf, sort)
+import Data.Char (isAsciiLower, isDigit)
+import Data.Foldable (for_)
+import Data.List (sort)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
@@ -60,7 +64,9 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import System.Directory
-    ( doesDirectoryExist
+    ( copyFile
+    , createDirectoryIfMissing
+    , doesDirectoryExist
     , doesFileExist
     , listDirectory
     )
@@ -164,12 +170,9 @@ loadCorpusFrom (Just dir) = do
                 then pure (Left (manifestPath <> " does not exist"))
                 else do
                     parsed <- eitherDecodeStrict <$> BS.readFile manifestPath
-                    files <- fmap concat . forM ["valid", "invalid"] $ \sub -> do
-                        let subDir = dir </> "examples" </> sub
-                        there <- doesDirectoryExist subDir
-                        if there
-                            then map (sub </>) . sort <$> listDirectory subDir
-                            else pure []
+                    files <-
+                        filter (/= "manifest.json")
+                            <$> listRecursive (dir </> "examples") ""
                     contents <-
                         fmap Map.fromList . forM (filter isCbor files) $ \f ->
                             (,) f <$> BS.readFile (dir </> "examples" </> f)
@@ -187,6 +190,18 @@ loadCorpusFrom (Just dir) = do
 
 isCbor :: FilePath -> Bool
 isCbor = (== ".cbor") . takeExtension
+
+isDiag :: FilePath -> Bool
+isDiag = (== ".diag") . takeExtension
+
+-- | Every file under a directory, by its path relative to it.
+listRecursive :: FilePath -> FilePath -> IO [FilePath]
+listRecursive root relative = do
+    entries <- sort <$> listDirectory (root </> relative)
+    fmap concat . forM entries $ \entry -> do
+        let path = if null relative then entry else relative </> entry
+        isDir <- doesDirectoryExist (root </> path)
+        if isDir then listRecursive root path else pure [path]
 
 -- | The bytes of an example, by its manifest path.
 exampleBytes :: Corpus -> FilePath -> Maybe ByteString
@@ -224,6 +239,14 @@ corpusProblems manifest files rules =
         , [ "the directory holds no example file"
           | null files
           ]
+        , [ "file that is neither a binary nor a rendering: " <> f
+          | f <- files
+          , not (isCbor f || isDiag f)
+          ]
+        , [ "file outside valid and invalid: " <> f
+          | f <- files
+          , takeWhile (/= '/') f `notElem` ["valid", "invalid"]
+          ]
         , [ "example file not in the manifest: " <> f
           | f <- cbors
           , f `notElem` listed
@@ -234,7 +257,7 @@ corpusProblems manifest files rules =
           ]
         , [ "rendering without a binary: " <> f
           | f <- files
-          , ".diag" `isSuffixOf` f
+          , isDiag f
           , swapExtension f `notElem` cbors
           ]
         , [ "binary without a rendering: " <> f
@@ -289,21 +312,24 @@ unionOf rule
     | "-refusal" `T.isSuffixOf` rule = Just "refusal"
     | otherwise = Nothing
 
-{- | The alternatives of a union rule as the CDDL writes it: the first name
-after @=@ and every name after a @/@, up to the blank line that ends the
-rule.
+{- | The alternatives of a union rule as the CDDL writes it: every name of
+the rule after @=@, whether it follows the @=@ on its line or stands on a
+line of its own, with or without a leading @/@, up to the blank line that
+ends the rule. Comments are dropped.
 -}
 unionAlternatives :: Text -> Text -> [Text]
 unionAlternatives cddl rule =
     case dropWhile (not . startsRule) (T.lines cddl) of
         [] -> []
-        (_ : rest) ->
-            concatMap alternative (takeWhile (not . T.null . T.strip) rest)
+        (first : rest) ->
+            concatMap
+                names
+                ( T.drop (T.length rule + 2) first
+                    : takeWhile (not . T.null . T.strip) rest
+                )
   where
     startsRule l = (rule <> " =") `T.isPrefixOf` l
-    alternative l = case T.words (T.strip (T.takeWhile (/= ';') l)) of
-        ("/" : name : _) -> [name]
-        _ -> []
+    names l = filter (/= "/") (T.words (T.takeWhile (/= ';') l))
 
 -- | Decode the CBOR of an example into its generic form.
 readTerm :: ByteString -> Either String Term
@@ -331,3 +357,23 @@ editAt (key : rest) f (TMap pairs)
         | isKey (k, v) = (,) k <$> editAt rest f v
         | otherwise = Right (k, v)
 editAt (key : _) _ _ = Left ("no key " <> T.unpack key)
+
+-- | The rules the CDDL defines: the names that start a line before @=@.
+definedRules :: Text -> [Text]
+definedRules cddl =
+    [ name
+    | l <- T.lines cddl
+    , (name : "=" : _) <- [T.words l]
+    , T.all (\c -> c == '-' || isAsciiLower c || isDigit c) name
+    ]
+
+-- | Copy a directory tree, to make a corpus that a test then damages.
+copyTree :: FilePath -> FilePath -> IO ()
+copyTree from to = do
+    createDirectoryIfMissing True to
+    entries <- listDirectory from
+    for_ entries $ \entry -> do
+        isDir <- doesDirectoryExist (from </> entry)
+        if isDir
+            then copyTree (from </> entry) (to </> entry)
+            else copyFile (from </> entry) (to </> entry)

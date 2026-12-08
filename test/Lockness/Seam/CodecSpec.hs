@@ -14,6 +14,7 @@ import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Foldable (for_)
+import Data.List (sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -45,8 +46,10 @@ import System.Directory
     ( createDirectoryIfMissing
     , getTemporaryDirectory
     , removeDirectoryRecursive
+    , removePathForcibly
     )
-import System.FilePath ((</>))
+import System.Environment (lookupEnv)
+import System.FilePath (takeDirectory, (</>))
 import Test.Hspec
     ( Spec
     , describe
@@ -143,7 +146,16 @@ coverage loaded = do
                 ("every alternative of " <> T.unpack union <> " has a valid example")
                 $ do
                     let alternatives = unionAlternatives (corpusCddl corpus) union
+                        defined = definedRules (corpusCddl corpus)
+                        expected = case union of
+                            "request" ->
+                                "acquisition"
+                                    : filter ("-request" `T.isSuffixOf`) defined
+                            "answer" ->
+                                filter ("-answer" `T.isSuffixOf`) defined
+                            _ -> filter ("-refusal" `T.isSuffixOf`) defined
                     alternatives `shouldNotBe` []
+                    sort alternatives `shouldBe` sort expected
                     for_ alternatives $ \rule ->
                         (rule, any ((== rule) . exampleRule) (valid corpus))
                             `shouldBe` (rule, True)
@@ -208,11 +220,48 @@ coverage loaded = do
         it "reports a manifest that lists nothing" $
             corpusProblems (manifest{manifestExamples = []}) files rules
                 `shouldNotBe` []
-        it "reads the alternatives of a union" $
+        it "reads every alternative of a union, the first on its own line" $
             unionAlternatives
-                "answer =\n    one-answer\n  / two-answer ; two\n\nother = 1\n"
+                "answer =\n    one-answer\n  / two-answer ; two\n  / three-answer\n\nother = 1\n"
                 "answer"
-                `shouldBe` ["two-answer"]
+                `shouldBe` ["one-answer", "two-answer", "three-answer"]
+        it "reads the alternatives of a union written on one line" $
+            unionAlternatives
+                "answer = one-answer / two-answer\n\nx = 1\n"
+                "answer"
+                `shouldBe` ["one-answer", "two-answer"]
+        it "reports a file outside valid and invalid" $
+            problems ("orphan.cbor" : "orphan.diag" : files) rules
+                `shouldNotBe` []
+        it "reports a file that is neither binary nor rendering" $
+            problems ("valid/notes.txt" : files) rules `shouldNotBe` []
+        describe "a corpus directory with a file added" $ do
+            for_
+                ["orphan.cbor", "extra/orphan.cbor", "valid/orphan.txt", "notes.txt"]
+                $ \added ->
+                    it ("reports " <> added) $ do
+                        real <- lookupEnv corpusVariable
+                        case real of
+                            Nothing -> expectationFailure (corpusVariable <> " is not set")
+                            Just dir -> do
+                                tmp <- getTemporaryDirectory
+                                let copy = tmp </> "lockness-damaged-corpus"
+                                removePathForcibly copy
+                                copyTree dir copy
+                                createDirectoryIfMissing
+                                    True
+                                    (takeDirectory (copy </> "examples" </> added))
+                                BS.writeFile (copy </> "examples" </> added) (BS.pack [0xf6])
+                                result <- loadCorpusFrom (Just copy)
+                                removePathForcibly copy
+                                case result of
+                                    Left _ -> pure ()
+                                    Right damaged ->
+                                        corpusProblems
+                                            (corpusManifest damaged)
+                                            (corpusFiles damaged)
+                                            ruleNames
+                                            `shouldNotBe` []
 
 -- ---------------------------------------------------------------------
 -- Row negatives-rejected
