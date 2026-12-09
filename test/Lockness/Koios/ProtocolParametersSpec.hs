@@ -57,20 +57,20 @@ spec recordings = describe "protocol parameters" $ do
                 exchange <- exchangeOver (editing recordings (setAt path bad))
                 answer <-
                     exchangeProtocolParameters exchange ProtocolParametersRequest
-                unavailableWith "" answer
+                unavailableWith (T.intercalate "." path) answer
     describe "a missing parameter" $
         forM_ (leafPaths (recordedObject recordings)) $ \path ->
             it ("is not answered: " <> T.unpack (T.intercalate "." path)) $ do
                 exchange <- exchangeOver (editing recordings (deleteAt path))
                 answer <-
                     exchangeProtocolParameters exchange ProtocolParametersRequest
-                unavailableWith "" answer
+                unavailableWith (T.intercalate "." path <> " is missing") answer
     edgeSpec recordings
     it "does not answer a body that is not an object" $ do
         exchange <- exchangeOver (editing recordings (const (Array V.empty)))
         answer <-
             exchangeProtocolParameters exchange ProtocolParametersRequest
-        unavailableWith "" answer
+        unavailableWith "not an object" answer
 
 -- ---------------------------------------------------------------------
 -- The request and the recorded answer

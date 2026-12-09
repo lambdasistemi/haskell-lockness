@@ -169,11 +169,13 @@ minInt64 = toInteger (minBound :: Int64)
 
 -- | The value at a path of an object.
 at :: Value -> Path -> Either Text Value
-at value [] = Right value
-at (Object o) (k : ks) = case KM.lookup (Key.fromText k) o of
-    Just v -> at v ks
-    Nothing -> refuse (k : ks) "is missing"
-at _ path = refuse path "is missing"
+at root path = go root path
+  where
+    go value [] = Right value
+    go (Object o) (k : ks) = case KM.lookup (Key.fromText k) o of
+        Just v -> go v ks
+        Nothing -> refuse path "is missing"
+    go _ _ = refuse path "is missing"
 
 number :: Path -> Value -> Either Text Scientific
 number path = \case
