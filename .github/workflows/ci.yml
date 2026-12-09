@@ -50,3 +50,11 @@ jobs:
       - uses: actions/checkout@v6
       - name: Build in the dev shell
         run: nix develop --quiet -c cabal build all -O0
+
+  haddock:
+    name: Haddock
+    runs-on: nixos
+    steps:
+      - uses: actions/checkout@v6
+      - name: Haddock
+        run: nix run --quiet .#haddock
