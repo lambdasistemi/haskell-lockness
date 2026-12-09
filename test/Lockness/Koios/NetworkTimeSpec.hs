@@ -18,6 +18,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString.Lazy qualified as LBS
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -197,6 +198,46 @@ spec recordings = describe "network time" $ do
                 openWith configured{configNetworkTime = Just (pin skipped)} recordings
             answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
             fmap answerValue answer `shouldBe` Right skipped
+        let faulty (name, bad, part) = it name $ do
+                (transport, _) <- scriptedTransport recordings
+                built <-
+                    koiosProviderVia
+                        transport
+                        configured{configNetworkTime = Just (pin bad)}
+                case built of
+                    Left fault ->
+                        unless
+                            (part `T.isInfixOf` fault)
+                            (expectationFailure (T.unpack fault))
+                    Right _ -> expectationFailure "the pin was accepted"
+            eras = NE.toList (systemEras pinned)
+            atBoundary = fromMaybe (EraBound 0 0 0) (eraEnd (eras !! 1))
+            emptyAt b = empty{eraStart = b, eraEnd = Just b}
+        forM_
+            [
+                ( "are refused when they are all there is"
+                , pinned{systemEras = empty :| [empty]}
+                , "active era"
+                )
+            ,
+                ( "are refused after the active era"
+                , pinned
+                    { systemEras =
+                        NE.fromList
+                            (eras <> [emptyAt (fromMaybe (EraBound 0 0 0) (eraEnd (last eras)))])
+                    }
+                , "active era"
+                )
+            ,
+                ( "are refused between two eras of length"
+                , pinned
+                    { systemEras =
+                        NE.fromList (take 2 eras <> [emptyAt atBoundary] <> drop 2 eras)
+                    }
+                , "no length"
+                )
+            ]
+            faulty
         it "are refused when their end is not their start" $ do
             (transport, _) <- scriptedTransport recordings
             let late =

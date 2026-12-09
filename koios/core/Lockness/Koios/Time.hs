@@ -35,9 +35,18 @@ the provider is built.
 -}
 pinFault :: NetworkTime -> Maybe Text
 pinFault NetworkTime{systemEras = first :| rest} =
-    firstFault (originFault : eraFaults)
+    firstFault (originFault : activeFault : eraFaults)
   where
     eras = first : rest
+    -- an era of no length is part of a pin only before the active era
+    noLength era = eraEnd era == Just (eraStart era)
+    activeFault
+        | noLength (last eras) =
+            Just "the last era has no length: a pin needs an active era"
+        | or
+            (zipWith (\a b -> noLength b && not (noLength a)) eras (drop 1 eras)) =
+            Just "an era of no length comes after an era with length"
+        | otherwise = Nothing
     originFault
         | eraStart first /= EraBound 0 0 0 =
             Just "the first era does not start at the origin"
