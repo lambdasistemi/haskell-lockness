@@ -1,5 +1,6 @@
 module Main (main) where
 
+import Lockness.KoiosSpec qualified as KoiosSpec
 import Lockness.Seam.CapabilitySpec qualified as CapabilitySpec
 import Lockness.Seam.CodecSpec qualified as CodecSpec
 import Lockness.Seam.SessionSpec qualified as SessionSpec
@@ -13,4 +14,5 @@ main =
             >> CodecSpec.spec
             >> CapabilitySpec.spec
             >> SessionSpec.spec
+            >> KoiosSpec.spec
         )
