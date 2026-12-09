@@ -28,8 +28,9 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
+import Data.Text qualified as T
 import Data.Word (Word64)
-import Lockness.Koios.Cbor (Parts (..), bodyReferences)
+import Lockness.Koios.Cbor (Parts (..), bodyReferences, outputHolds)
 import Lockness.Koios.Config (Config)
 import Lockness.Koios.Read
 import Lockness.Koios.Transport (Transport)
@@ -71,7 +72,7 @@ assetHistory transport config (Asset (PolicyId policy) (AssetName name)) from th
             config
             [creator | creator <- creators, creator `Map.notMember` listed]
     let known = Map.union listed created
-    forM (blocksOf wanted) (block known)
+    forM (blocksOf wanted) (block policy name known)
 
 -- | The listing must go up in height and name a transaction once.
 checkListing :: [AssetTxRow] -> Step ()
@@ -109,10 +110,12 @@ spentOf parts =
     bodyReferences (if partValid parts then 0 else 13) (partBody parts)
 
 block
-    :: Map ByteString (CborRow, Parts)
+    :: ByteString
+    -> ByteString
+    -> Map ByteString (CborRow, Parts)
     -> (Word64, [ByteString])
     -> Step HistoryBlock
-block known (height, ids) = do
+block policy name known (height, ids) = do
     rows <- forM ids $ \txid ->
         maybe
             ( throwE
@@ -158,6 +161,29 @@ block known (height, ids) = do
                 , historicalReferences = referenced
                 }
             )
+    -- a creator of the same block that holds the asset and is not listed
+    -- would be a transaction of the block missing from it
+    forM_' resolved $ \(_, tx) ->
+        forM_'
+            (historicalSpent tx <> historicalReferences tx)
+            $ \(OutputEntry (TxInput (TxId creator) _) (Output bytes)) ->
+                case Map.lookup creator known of
+                    Just (row, _)
+                        | creator `notElem` ids
+                        , BlockHash (cborBlock row) == pointBlockHash point
+                        , cborSlot row == pointSlot point -> do
+                            holds <- liftEither (outputHolds policy name bytes)
+                            when holds $
+                                throwE
+                                    ( Unavailable
+                                        ( "the listing of the asset omits transaction "
+                                            <> hexText creator
+                                            <> " of block "
+                                            <> T.pack (show height)
+                                            <> ", which creates an output holding it"
+                                        )
+                                    )
+                    _ -> pure ()
     ordered <- creatorsFirst resolved
     case ordered of
         t : ts ->

@@ -192,6 +192,22 @@ spec recordings = describe "history" $ do
             exchange <- exchangeOver withoutCreator
             answer <- historyOf exchange assetBb41 Nothing Nothing
             unavailableWith "no creating transaction" answer
+        it "a creator of the same block that the listing omits" $ do
+            let omitting request
+                    | httpPath request == "/asset_txs" =
+                        listing
+                            recordings
+                            ( filter
+                                ((== spenderId) . textField "tx_hash")
+                                (joinedRows joinedHeight)
+                            )
+                            request
+                    | otherwise = sameBlock recordings id request
+            exchange <- exchangeOver omitting
+            answer <- historyOf exchange assetBb41 Nothing Nothing
+            unavailableWith "omits" answer
+            unavailableWith creatorId answer
+            unavailableWith (T.pack (show joinedHeight)) answer
         it "a second page that failed, never a shorter list" $ do
             let failing request
                     | httpPath request == "/asset_txs"

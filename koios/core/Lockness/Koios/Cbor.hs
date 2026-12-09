@@ -16,6 +16,7 @@ module Lockness.Koios.Cbor
     , Outputs (..)
     , bodyOutputs
     , bodyReferences
+    , outputHolds
     ) where
 
 import Codec.CBOR.Decoding
@@ -33,7 +34,7 @@ import Codec.CBOR.Decoding
     , peekTokenType
     )
 import Codec.CBOR.Read (deserialiseFromBytes)
-import Codec.CBOR.Term (decodeTerm)
+import Codec.CBOR.Term (Term (..), decodeTerm)
 import Control.Monad (replicateM, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
@@ -189,3 +190,50 @@ bodyReferences key body = do
     reference = do
         decodeListLenOf 2
         (,) <$> decodeBytes <*> decodeWord64
+
+{- | Whether an output holds a non-zero quantity of an asset. The output is
+read as the ledger writes it, an array or a map whose value is a coin or a
+coin with a multi-asset map; nothing is encoded.
+-}
+outputHolds
+    :: ByteString -> ByteString -> ByteString -> Either Text Bool
+outputHolds policy name output = do
+    term <- run decodeTerm output
+    value <- case term of
+        TList (_ : v : _) -> Right v
+        TListI (_ : v : _) -> Right v
+        TMap pairs -> entry pairs
+        TMapI pairs -> entry pairs
+        _ -> Left "not an output"
+    Right $ case value of
+        TList [_, assets] -> inAssets assets
+        TListI [_, assets] -> inAssets assets
+        _ -> False
+  where
+    entry pairs = case [v | (k, v) <- pairs, isOne k] of
+        [v] -> Right v
+        _ -> Left "an output without one value"
+    isOne = \case
+        TInt 1 -> True
+        TInteger 1 -> True
+        _ -> False
+    inAssets assets =
+        or
+            [ nonZero quantity
+            | (p, names) <- pairsOf assets
+            , bytesOf p == Just policy
+            , (n, quantity) <- pairsOf names
+            , bytesOf n == Just name
+            ]
+    pairsOf = \case
+        TMap pairs -> pairs
+        TMapI pairs -> pairs
+        _ -> []
+    bytesOf = \case
+        TBytes b -> Just b
+        TBytesI b -> Just (LBS.toStrict b)
+        _ -> Nothing
+    nonZero = \case
+        TInt q -> q /= 0
+        TInteger q -> q /= 0
+        _ -> True
