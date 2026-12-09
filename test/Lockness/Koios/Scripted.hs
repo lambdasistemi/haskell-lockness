@@ -18,11 +18,12 @@ module Lockness.Koios.Scripted
     , recordedBody
     , recordedTransaction
     , transportOver
+    , cborRequest
+    , unrecordedRequests
     , scriptedTransport
     , replying
     ) where
 
-import Control.Exception (throwIO)
 import Data.Aeson (Value (..), eitherDecodeStrict', encode)
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types
@@ -36,7 +37,7 @@ import Data.Aeson.Types
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
-import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf, sort)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
@@ -51,6 +52,7 @@ import Lockness.Koios.Transport
     )
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | One recorded exchange.
 data Recording = Recording
@@ -153,13 +155,22 @@ cborRequest ids =
                 )
         }
 
+{- | Every request that no recording answered. The spec fails an example that
+leaves one here, whatever the provider made of the refusal.
+-}
+unrecordedRequests :: IORef [HttpRequest]
+unrecordedRequests = unsafePerformIO (newIORef [])
+{-# NOINLINE unrecordedRequests #-}
+
 {- | The transport that answers from recordings. A request with no recording
-is not answered: the test fails with it.
+is not answered, and is kept in 'unrecordedRequests'.
 -}
 transportOver :: [Recording] -> Transport
 transportOver rs = Transport $ \q -> case answer q of
     Just response -> pure (Right response)
-    Nothing -> throwIO (userError ("unrecorded request: " <> show q))
+    Nothing -> do
+        modifyIORef' unrecordedRequests (q :)
+        pure (Left ("unrecorded request: " <> T.pack (show q)))
   where
     answer q = case [recordingResponse r | r <- rs, matches q r] of
         (response : _) -> Just response

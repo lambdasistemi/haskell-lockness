@@ -24,6 +24,7 @@ module Lockness.Koios
     , defaultConfig
     ) where
 
+import Data.Text (Text)
 import Lockness.Koios.Http (httpTransport)
 import Lockness.Koios.Provider
     ( Config (..)
@@ -32,8 +33,13 @@ import Lockness.Koios.Provider
     )
 import Lockness.Seam.Provider (Provider)
 
--- | The provider over the live Koios service at the configured URL.
-koiosProvider :: Config -> IO Provider
-koiosProvider config = do
-    transport <- httpTransport (configBaseUrl config)
-    koiosProviderVia transport config
+{- | The provider over the live Koios service at the configured URL, or the
+reason the configuration is refused: a base URL that is not one, a page
+size or a page ceiling that is not positive. Nothing is sent to Koios
+before the first read.
+-}
+koiosProvider :: Config -> IO (Either Text Provider)
+koiosProvider config =
+    httpTransport (configBaseUrl config) >>= \case
+        Left reason -> pure (Left reason)
+        Right transport -> koiosProviderVia transport config

@@ -13,6 +13,7 @@ where it starts and ends, and its bytes are cut out of the input.
 module Lockness.Koios.Cbor
     ( Parts (..)
     , splitTransaction
+    , Outputs (..)
     , bodyOutputs
     ) where
 
@@ -105,23 +106,43 @@ splitTransaction bytes = do
                     }
         _ -> Left "not a transaction"
 
--- | The bytes of each output of a transaction body, in order.
-bodyOutputs :: ByteString -> Either Text [ByteString]
+-- | The outputs a transaction body holds, as bytes of its CBOR.
+data Outputs = Outputs
+    { outputsRegular :: [ByteString]
+    -- ^ the outputs of the body, in order (key 1)
+    , outputsCollateralReturn :: Maybe ByteString
+    -- ^ the collateral return, when the body has one (key 16)
+    }
+    deriving stock (Eq, Show)
+
+-- | What one entry of a body's map names.
+data Entry = Regular [Span] | CollateralReturn Span
+
+{- | The regular outputs of a transaction body and its collateral return,
+each as the bytes the body holds.
+-}
+bodyOutputs :: ByteString -> Either Text Outputs
 bodyOutputs body = do
-    found <- run pairs body
-    case found of
-        [outputs] -> Right (map (cut body) outputs)
+    found <- run entries body
+    regular <- case [spans | Regular spans <- found] of
+        [spans] -> Right (map (cut body) spans)
         [] -> Left "the body has no outputs"
         _ -> Left "the body lists its outputs twice"
+    returned <- case [span' | CollateralReturn span' <- found] of
+        [] -> Right Nothing
+        [span'] -> Right (Just (cut body span'))
+        _ -> Left "the body lists its collateral return twice"
+    Right (Outputs regular returned)
   where
-    pairs = do
+    entries = do
         n <- decodeMapLenOrIndef
-        concat <$> maybe (untilBreak pair) (`replicateM` pair) n
-    pair = do
+        concat <$> maybe (untilBreak entry) (`replicateM` entry) n
+    entry = do
         key <-
             peekTokenType >>= \case
                 TypeUInt -> Just <$> decodeWord
                 _ -> Nothing <$ void decodeTerm
         case key of
-            Just 1 -> (: []) <$> members
+            Just 1 -> (\spans -> [Regular spans]) <$> members
+            Just 16 -> (\span' -> [CollateralReturn span']) <$> item
             _ -> [] <$ void decodeTerm

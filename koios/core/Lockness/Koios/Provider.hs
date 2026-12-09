@@ -20,31 +20,50 @@ module Lockness.Koios.Provider
     , koiosProviderVia
     ) where
 
-import Control.Monad (forM)
+import Control.Exception
+    ( SomeAsyncException (..)
+    , SomeException
+    , displayException
+    , fromException
+    , throwIO
+    , try
+    )
+import Control.Monad (forM, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
+import Crypto.Hash (Blake2b_256, Digest, digestFromByteString, hash)
 import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
+import Data.ByteString.Base16 qualified as Base16
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (nub)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (listToMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
 import Lockness.Koios.Address (renderAddress)
 import Lockness.Koios.Cbor
-    ( Parts (..)
+    ( Outputs (..)
+    , Parts (..)
     , bodyOutputs
     , splitTransaction
     )
 import Lockness.Koios.Client (paged, single)
 import Lockness.Koios.Transport (HttpRequest, Transport)
 import Lockness.Koios.Wire
+import Lockness.Seam.Codec
+    ( answerCodec
+    , decode
+    , encode
+    , receivedValue
+    )
 import Lockness.Seam.Objects
 import Lockness.Seam.Provider (Exchange (..), Provider (..))
 
@@ -83,9 +102,23 @@ refusal = \case
     NotCovered operation ->
         RefuseNotCovered (NotCoveredRefusal operation)
 
--- | The provider over a given transport.
-koiosProviderVia :: Transport -> Config -> IO Provider
-koiosProviderVia transport config = do
+{- | The provider over a given transport, or the reason the configuration
+is refused: a page size and a page ceiling that are not positive.
+-}
+koiosProviderVia :: Transport -> Config -> IO (Either Text Provider)
+koiosProviderVia transport config = case configFault config of
+    Just fault -> pure (Left fault)
+    Nothing -> Right <$> build transport config
+
+-- | Why a configuration is refused.
+configFault :: Config -> Maybe Text
+configFault Config{configPageSize, configPageCeiling}
+    | configPageSize <= 0 = Just "the page size must be positive"
+    | configPageCeiling <= 0 = Just "the page ceiling must be positive"
+    | otherwise = Nothing
+
+build :: Transport -> Config -> IO Provider
+build transport config = do
     counter <- newIORef (0 :: Int)
     let acquire Acquisition{acquireNetwork, acquireAt}
             | acquireNetwork /= configNetwork config =
@@ -137,14 +170,14 @@ exchange :: Transport -> Config -> Text -> Exchange
 exchange transport config session =
     Exchange
         { exchangeOutputs = \(OutputsRequest query) ->
-            answering $ do
+            answering AnswerOutputs $ do
                 inputs <- evaluate transport config query
                 entries <- outputEntries transport config inputs
                 pure (OperationAnswer session entries Nothing)
         , exchangeProtocolParameters = \_ ->
             notCovered OperationProtocolParameters
         , exchangeTip = \_ ->
-            answering $ do
+            answering AnswerTip $ do
                 row <- single' transport tipRequest >>= liftEither . decodeTip
                 pure
                     ( OperationAnswer
@@ -159,7 +192,7 @@ exchange transport config session =
                     )
         , exchangeNetworkTime = \_ -> notCovered OperationNetworkTime
         , exchangeServedNetwork = \_ ->
-            answering $ do
+            answering AnswerServedNetwork $ do
                 magic <-
                     single' transport genesisRequest
                         >>= liftEither . decodeNetworkMagic
@@ -169,11 +202,11 @@ exchange transport config session =
         , exchangeMintRecord = \_ -> notCovered OperationMintRecord
         , exchangeHistory = \_ -> notCovered OperationHistory
         , exchangeInclusion = \(InclusionRequest ids) ->
-            answering $ do
+            answering AnswerInclusion $ do
                 results <- inclusion transport config ids
                 pure (OperationAnswer session results ())
         , exchangeTransactions = \(TransactionsRequest ids) ->
-            answering $ do
+            answering AnswerTransactions $ do
                 material <- transactions transport config ids
                 pure (OperationAnswer session material ())
         , exchangeLineage = \_ -> notCovered OperationLineage
@@ -182,8 +215,43 @@ exchange transport config session =
   where
     notCovered operation = pure (Left (RefuseNotCovered (NotCoveredRefusal operation)))
 
-answering :: Step a -> IO (Either Refusal a)
-answering step = either (Left . refusal) Right <$> runExceptT step
+{- | Run a read. The answer is accepted only if it satisfies the format: it
+is encoded and decoded through the codec of the format, so that a value the
+format does not admit (a hash of the wrong size, say) is refused as
+unavailable instead of being returned. Every failure of the transport or
+of decoding, an exception included, is the unavailable refusal with its
+reason; only an asynchronous exception escapes.
+-}
+answering :: (a -> Answer) -> Step a -> IO (Either Refusal a)
+answering wrap step = do
+    result <- try (runExceptT (step >>= satisfying wrap))
+    case result of
+        Right (Right answer) -> pure (Right answer)
+        Right (Left failure) -> pure (Left (refusal failure))
+        Left e
+            | Just (SomeAsyncException _) <- fromException e -> throwIO e
+            | otherwise ->
+                pure
+                    ( Left
+                        ( refusal
+                            ( Unavailable
+                                ( "Koios read failed: "
+                                    <> T.pack (displayException (e :: SomeException))
+                                )
+                            )
+                        )
+                    )
+
+satisfying :: (a -> Answer) -> a -> Step a
+satisfying wrap value = case decode answerCodec (encode answerCodec (wrap value)) of
+    Right received
+        | receivedValue received == wrap value -> pure value
+    Right _ -> throwE (Unavailable "the answer is not the one it encodes")
+    Left e ->
+        throwE
+            ( Unavailable
+                ("the answer does not satisfy the format: " <> T.pack (show e))
+            )
 
 liftEither :: Either Text a -> Step a
 liftEither = either (throwE . Unavailable) pure
@@ -245,8 +313,8 @@ evaluate transport config = go
                 single' transport (utxoInfoRequest [(txid, index)])
                     >>= liftEither . decodeUtxoRows . listOf
             pure (Set.filter (== TxInput (TxId txid) index) (unspent rows))
-        QueryReferenceScript (ScriptHash hash) ->
-            listing (referenceScriptUtxosRequest [hash])
+        QueryReferenceScript (ScriptHash scriptHash) ->
+            listing (referenceScriptUtxosRequest [scriptHash])
         QueryAnyOf queries -> Set.unions <$> traverse go (NE.toList queries)
         QueryAllOf (first :| rest) ->
             foldr Set.intersection <$> go first <*> traverse go rest
@@ -274,18 +342,16 @@ outputEntries transport config inputs = do
         creators = nub [txid | TxInput (TxId txid) _ <- references]
     rows <- fetchTransactions transport config creators
     forM references $ \input@(TxInput (TxId txid) index) -> do
-        row <-
+        (_, parts) <-
             maybe
                 (throwE (Unavailable "Koios has no creating transaction"))
                 pure
                 (Map.lookup txid rows)
-        outputs <-
-            liftEither
-                (splitTransaction (cborBytes row) >>= bodyOutputs . partBody)
-        case drop (fromIntegral index) outputs of
-            (bytes : _) ->
+        Outputs regular returned <- liftEither (bodyOutputs (partBody parts))
+        case liveOutput parts regular returned (fromIntegral index) of
+            Just bytes ->
                 pure OutputEntry{entryInput = input, entryOutput = Output bytes}
-            [] ->
+            Nothing ->
                 throwE
                     (Unavailable "Koios names an output its transaction does not have")
 
@@ -294,13 +360,40 @@ fetchTransactions
     :: Transport
     -> Config
     -> [ByteString]
-    -> Step (Map ByteString CborRow)
+    -> Step (Map ByteString (CborRow, Parts))
 fetchTransactions transport config ids = do
     found <-
         forM (batches (configPageSize config) ids) $ \batch ->
             single' transport (txCborRequest batch)
                 >>= liftEither . decodeCborRows
-    pure (Map.fromList [(cborTx row, row) | row <- concat found])
+    verified <- forM (concat found) $ \row -> do
+        parts <- liftEither (splitTransaction (cborBytes row))
+        let actual = hash (partBody parts) :: Digest Blake2b_256
+        when
+            (digestFromByteString (cborTx row) /= Just actual)
+            ( throwE
+                ( Unavailable
+                    ( "Koios returned for transaction "
+                        <> hexText (cborTx row)
+                        <> " the CBOR of transaction "
+                        <> T.pack (show actual)
+                    )
+                )
+            )
+        pure (cborTx row, (row, parts))
+    pure (Map.fromList verified)
+
+{- | The bytes of the live output a reference names. A valid transaction
+creates its regular outputs; a transaction whose validity flag is false
+creates only its collateral return, at the index that follows the regular
+outputs.
+-}
+liveOutput
+    :: Parts -> [ByteString] -> Maybe ByteString -> Int -> Maybe ByteString
+liveOutput parts regular returned index
+    | partValid parts = listToMaybe (drop index regular)
+    | index == length regular = returned
+    | otherwise = Nothing
 
 -- ---------------------------------------------------------------------
 -- Transactions and inclusion
@@ -315,8 +408,7 @@ transactions transport config ids = do
             (nub [txid | TxId txid <- NE.toList ids])
     forM ids $ \(TxId txid) -> case Map.lookup txid rows of
         Nothing -> throwE (NotCovered OperationTransactions)
-        Just row -> do
-            parts <- liftEither (splitTransaction (cborBytes row))
+        Just (_, parts) ->
             pure
                 TxMaterial
                     { txBody = TransactionBody (partBody parts)
@@ -354,6 +446,9 @@ inclusion transport config ids = do
                     ( Unavailable
                         "Koios counts confirmations of a transaction it does not return"
                     )
-            Just row ->
+            Just (row, _) ->
                 pure
                     (Included (ChainPoint (cborSlot row) (BlockHash (cborBlock row))) n)
+
+hexText :: ByteString -> Text
+hexText = TE.decodeUtf8 . Base16.encode

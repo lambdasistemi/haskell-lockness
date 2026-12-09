@@ -2,17 +2,21 @@ module Lockness.KoiosSpec (spec) where
 
 import Codec.CBOR.Read (deserialiseFromBytes)
 import Codec.CBOR.Term (Term (..), decodeTerm)
+import Control.Exception (ErrorCall (..), throwIO)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson
     ( Value (..)
     , eitherDecodeFileStrict'
     , eitherDecodeStrict'
     )
+import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.IORef (readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toBoundedInteger)
@@ -20,6 +24,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
+import Lockness.Koios qualified as Public
+import Lockness.Koios.Http (httpTransport)
 import Lockness.Koios.Oracle
 import Lockness.Koios.Provider
     ( Config (..)
@@ -45,6 +51,7 @@ import System.FilePath ((</>))
 import Test.Hspec
     ( Expectation
     , Spec
+    , after_
     , describe
     , expectationFailure
     , it
@@ -70,16 +77,31 @@ latest :: Acquisition
 latest = Acquisition{acquireNetwork = preprod, acquireAt = AtLatest}
 
 spec :: Spec
-spec = describe "Lockness.Koios" $ do
+spec = after_ assertNoUnrecordedRequest $ describe "Lockness.Koios" $ do
     recordings <- runIO (loadRecordings fixtureDirectory)
     describe "layer zero" $ do
-        describe "profile" (profile recordings)
+        describe "profile" $ do
+            profile recordings
+            configuration recordings
         describe "named point" (namedPoint recordings)
-        describe "reads" (readsOf recordings)
+        describe "reads" $ do
+            readsOf recordings
+            failures recordings
     describe "objects" $ do
         objects recordings
+        describe "identity" (identity recordings)
+        describe "collateral return" collateralReturn
+        describe "format" (format recordings)
         describe "queries" (queries recordings)
     describe "surface" surface
+
+-- | A request no recording answered fails the example that made it.
+assertNoUnrecordedRequest :: IO ()
+assertNoUnrecordedRequest = do
+    unrecorded <- readIORef unrecordedRequests
+    writeIORef unrecordedRequests []
+    unless (null unrecorded) $
+        expectationFailure ("unrecorded requests: " <> show unrecorded)
 
 -- ---------------------------------------------------------------------
 -- A provider over recordings
@@ -91,7 +113,9 @@ data Opened = Opened
     }
 
 providerOver :: Transport -> IO Provider
-providerOver transport = koiosProviderVia transport configured
+providerOver transport =
+    koiosProviderVia transport configured
+        >>= either (fail . T.unpack) pure
 
 openOver :: [Recording] -> IO Opened
 openOver recordings = do
@@ -726,3 +750,251 @@ exposedModules body = case break (isKey key) body of
     key = "exposed-modules:" :: String
     isKey k l = take (length k) (stripped l) == k
     isKeyLine l = null (stripped l) || ':' `elem` l
+
+-- ---------------------------------------------------------------------
+-- Repairs: what a read refuses, instead of serving
+
+unavailableWith :: Text -> Either Refusal a -> Expectation
+unavailableWith part = \case
+    Left (RefuseUnavailable (UnavailableRefusal reason))
+        | part `T.isInfixOf` reason -> pure ()
+        | otherwise ->
+            expectationFailure
+                ("reason without " <> show part <> ": " <> T.unpack reason)
+    Left other -> expectationFailure (show other)
+    Right _ -> expectationFailure "answered"
+
+exchangeVia :: Transport -> IO Exchange
+exchangeVia transport = do
+    provider <- providerOver transport
+    acquired <- providerAcquire provider latest
+    case acquired of
+        Right (_, exchange) -> pure exchange
+        Left refusal -> fail ("acquisition refused: " <> show refusal)
+
+-- | The recorded row of a transaction, edited.
+editedRow :: [Recording] -> Text -> (Value -> Value) -> ByteString
+editedRow recordings txid edit =
+    case recordedBody recordings (cborRequest [txid]) of
+        Just body ->
+            LBS.toStrict
+                (Aeson.encode (Array (V.fromList (edit <$> rowsOf body))))
+        Nothing -> error "no recorded transaction"
+
+withField :: Text -> Value -> Value -> Value
+withField key new = \case
+    Object o -> Object (KM.insert (Key.fromText key) new o)
+    other -> other
+
+jsonResponse :: ByteString -> HttpResponse
+jsonResponse = HttpResponse 200 [("content-range", "0-0/*")]
+
+{- | Answers the tx_cbor request of one transaction with given bytes, the
+other requests from the recordings.
+-}
+answeringCbor
+    :: [Recording]
+    -> Text
+    -> ByteString
+    -> HttpRequest
+    -> IO (Either Text HttpResponse)
+answeringCbor recordings txid body request
+    | request == cborRequest [txid] = pure (Right (jsonResponse body))
+    | otherwise = transportSend (transportOver recordings) request
+
+{- | A transaction row that names one transaction and holds the CBOR of
+another is refused, wherever the transaction is used.
+-}
+identity :: [Recording] -> Spec
+identity recordings = do
+    let c8c5 = "c8c5be03023b828cffd1dc623b345c3ef061f73b0d7ddb1b8b4d924d2a1c57a3"
+        ec79 = "ec79c9dd851e09cd2f93806b414d9f07d2a18562ae745939577377fc40ef02ad"
+        swapped =
+            editedRow recordings ec79 (withField "tx_hash" (String c8c5))
+    it "refuses an output cut from the CBOR of another transaction" $ do
+        exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+        answer <-
+            exchangeOutputs exchange (OutputsRequest (QueryAsset assetBb41))
+        unavailableWith "Koios returned for transaction" answer
+    it "refuses a transaction served as another" $ do
+        exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+        answer <-
+            exchangeTransactions exchange (TransactionsRequest (txIdC8c5 :| []))
+        unavailableWith "Koios returned for transaction" answer
+    it
+        "refuses the block of a transaction counted from the CBOR of another"
+        $ do
+            exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+            answer <-
+                exchangeInclusion exchange (InclusionRequest (txIdC8c5 :| [txIdZero]))
+            unavailableWith "Koios returned for transaction" answer
+
+{- | A derived transaction: two regular outputs and a collateral return,
+built here by hand, so that the expected bytes are written down.
+-}
+derivedOutput0
+    , derivedOutput1
+    , derivedReturn
+    , derivedBody
+        :: ByteString
+derivedOutput0 = BS.pack [0x82, 0x41, 0xaa, 0x01]
+derivedOutput1 = BS.pack [0x82, 0x41, 0xbb, 0x02]
+-- an eight-byte integer where one byte would do: kept as received
+derivedReturn =
+    BS.pack [0xa2, 0x00, 0x41, 0xcc, 0x01, 0x1b, 0, 0, 0, 0, 0, 0, 0, 5]
+derivedBody =
+    BS.concat
+        [ BS.pack [0xa2, 0x01, 0x82]
+        , derivedOutput0
+        , derivedOutput1
+        , BS.pack [0x10]
+        , derivedReturn
+        ]
+
+derivedTransaction :: Bool -> ByteString
+derivedTransaction valid =
+    BS.concat
+        [ BS.pack [0x84]
+        , derivedBody
+        , BS.pack [0xa0, if valid then 0xf5 else 0xf4, 0xf6]
+        ]
+
+-- | Koios, for the derived transaction: its output listing and its CBOR.
+derivedKoios :: Bool -> HttpRequest -> IO (Either Text HttpResponse)
+derivedKoios valid request = pure . Right . jsonResponse $ case httpPath request of
+    "/utxo_info" -> encodeRows [row (referenceIndex request)]
+    "/tx_cbor" ->
+        encodeRows
+            [ object'
+                [ ("tx_hash", String derivedHash)
+                , ("block_hash", String (T.replicate 64 "0"))
+                , ("absolute_slot", Number 1)
+                , ("cbor", String (hexText (derivedTransaction valid)))
+                ]
+            ]
+    other -> error ("derived Koios: " <> T.unpack other)
+  where
+    row index =
+        object'
+            [ ("tx_hash", String derivedHash)
+            , ("tx_index", Number (fromIntegral index))
+            , ("is_spent", Bool False)
+            ]
+    encodeRows = LBS.toStrict . Aeson.encode . Array . V.fromList
+    object' = Object . KM.fromList . map (first Key.fromText)
+    referenceIndex q = case httpBody q of
+        Just (Object o)
+            | Just (Array v) <- KM.lookup "_utxo_refs" o
+            , [String ref] <- V.toList v ->
+                read (T.unpack (T.drop 1 (T.dropWhile (/= '#') ref))) :: Int
+        _ -> error "derived Koios: no reference"
+
+derivedHash :: Text
+derivedHash = bodyHash derivedBody
+
+derivedInput :: Word64 -> OutputQuery
+derivedInput = QueryInput . TxInput (hexTxId derivedHash)
+
+{- | The live output of a transaction whose validity flag is false is its
+collateral return, at the index after the regular outputs.
+-}
+collateralReturn :: Spec
+collateralReturn = do
+    let entry index bytes =
+            OutputEntry (TxInput (hexTxId derivedHash) index) (Output bytes)
+        outputsOf valid index = do
+            exchange <- exchangeOver (derivedKoios valid)
+            exchangeOutputs exchange (OutputsRequest (derivedInput index))
+    it
+        "serves the collateral return of an invalid transaction as received"
+        $ do
+            answer <- outputsOf False 2
+            fmap answerValue answer `shouldBe` Right [entry 2 derivedReturn]
+    it "does not serve a regular output of an invalid transaction" $ do
+        answer <- outputsOf False 0
+        unavailableWith "does not have" answer
+    it "does not serve the collateral return of a valid transaction" $ do
+        answer <- outputsOf True 2
+        unavailableWith "does not have" answer
+    it "serves the regular outputs of a valid transaction as received" $ do
+        answer <- outputsOf True 1
+        fmap answerValue answer `shouldBe` Right [entry 1 derivedOutput1]
+    it "reports an invalid transaction as invalid, bytes as received" $ do
+        exchange <- exchangeOver (derivedKoios False)
+        answer <-
+            exchangeTransactions
+                exchange
+                (TransactionsRequest (hexTxId derivedHash :| []))
+        fmap (fmap txValid . answerValue) answer
+            `shouldBe` Right (False :| [])
+        fmap (fmap txBody . answerValue) answer
+            `shouldBe` Right (TransactionBody derivedBody :| [])
+
+-- | A value the format does not admit is refused, never answered.
+format :: [Recording] -> Spec
+format recordings = do
+    let c8c5 = "c8c5be03023b828cffd1dc623b345c3ef061f73b0d7ddb1b8b4d924d2a1c57a3"
+    it "refuses a tip whose block hash has 31 bytes" $ do
+        let short =
+                LBS.toStrict . Aeson.encode . Array . V.singleton . Object $
+                    KM.fromList
+                        [ ("hash", String (T.replicate 62 "a"))
+                        , ("abs_slot", Number 1)
+                        , ("block_height", Number 1)
+                        , ("block_time", Number 1)
+                        ]
+        exchange <- exchangeOver (\_ -> pure (Right (jsonResponse short)))
+        answer <- exchangeTip exchange TipRequest
+        unavailableWith "format" answer
+    it "refuses an inclusion whose block hash has 31 bytes" $ do
+        let short =
+                editedRow
+                    recordings
+                    c8c5
+                    (withField "block_hash" (String (T.replicate 62 "b")))
+        exchange <- exchangeOver (answeringCbor recordings c8c5 short)
+        answer <-
+            exchangeInclusion exchange (InclusionRequest (txIdC8c5 :| [txIdZero]))
+        unavailableWith "format" answer
+
+-- | Every failure of a read is the unavailable refusal; none escapes.
+failures :: [Recording] -> Spec
+failures _ = do
+    it "answers an exception of the transport with unavailable" $ do
+        exchange <- exchangeVia (Transport (\_ -> throwIO (userError "boom")))
+        answer <- exchangeTip exchange TipRequest
+        unavailableWith "boom" answer
+    it "answers an error call of the transport with unavailable" $ do
+        exchange <- exchangeVia (Transport (\_ -> throwIO (ErrorCall "bang")))
+        answer <- exchangeTip exchange TipRequest
+        unavailableWith "bang" answer
+    it "answers a connection that is refused with unavailable" $ do
+        Right transport <- httpTransport "http://127.0.0.1:1/api/v1"
+        exchange <- exchangeVia transport
+        answer <- exchangeTip exchange TipRequest
+        unavailableWith "" answer
+
+-- | A configuration that cannot work is refused when the provider is built.
+configuration :: [Recording] -> Spec
+configuration recordings = do
+    let refused config = do
+            (transport, _) <- scriptedTransport recordings
+            koiosProviderVia transport config
+        fault = \case
+            Left _ -> pure ()
+            Right _ -> expectationFailure "the configuration was accepted"
+    it "refuses a page size of zero" $
+        refused configured{configPageSize = 0} >>= fault
+    it "refuses a negative page size" $
+        refused configured{configPageSize = -3} >>= fault
+    it "refuses a page ceiling of zero" $
+        refused configured{configPageCeiling = 0} >>= fault
+    it "accepts a positive page size and ceiling" $
+        refused configured{configPageSize = 1, configPageCeiling = 1}
+            >>= either (expectationFailure . T.unpack) (const (pure ()))
+    it "refuses a base URL that is not one" $
+        Public.koiosProvider (defaultConfig preprod "not a url") >>= fault
+    it "builds the live provider for a base URL" $
+        Public.koiosProvider
+            (defaultConfig preprod "https://koios.invalid/api/v1")
+            >>= either (expectationFailure . T.unpack) (const (pure ()))

@@ -14,7 +14,7 @@ module Lockness.Koios.Http
     ( httpTransport
     ) where
 
-import Control.Exception (IOException, try)
+import Control.Exception (try)
 import Data.Aeson (encode)
 import Data.ByteString.Lazy qualified as LBS
 import Data.CaseInsensitive qualified as CI
@@ -32,14 +32,15 @@ import Network.HTTP.Client.TLS (newTlsManager)
 import Network.HTTP.Types (hAccept, hContentType, statusCode)
 
 -- | The transport over the Koios service at a base URL.
-httpTransport :: Text -> IO Transport
-httpTransport base = do
-    Transport . send <$> newTlsManager
+httpTransport :: Text -> IO (Either Text Transport)
+httpTransport base = case H.parseRequest (T.unpack base) of
+    Nothing -> pure (Left ("not a base URL: " <> base))
+    Just _ -> Right . Transport . send <$> newTlsManager
   where
     send manager request = do
         built <- try (H.parseRequest (T.unpack (base <> httpPath request)))
         case built of
-            Left e -> pure (Left (T.pack (show (e :: IOException))))
+            Left e -> pure (Left (T.pack (show (e :: H.HttpException))))
             Right url -> do
                 answered <-
                     try
