@@ -118,8 +118,15 @@ test-suite unit-tests
   hs-source-dirs: test
   main-is:        Main.hs
   other-modules:
+    Lockness.Koios.Harness
+    Lockness.Koios.HistorySpec
+    Lockness.Koios.LineageSpec
+    Lockness.Koios.MintRecordSpec
+    Lockness.Koios.NetworkTimeSpec
     Lockness.Koios.Oracle
+    Lockness.Koios.ProtocolParametersSpec
     Lockness.Koios.Scripted
+    Lockness.Koios.ScriptRegisteredSpec
     Lockness.Koios.Surface
     Lockness.KoiosSpec
     Lockness.Seam.CapabilitySpec

@@ -1,0 +1,60 @@
+{
+  "answer": {
+    "body": "[{\"tx_hash\":\"2d7c011c7850386cc89be7923c2b91c9e1c368f747b381c218bca488b7a33a39\",\"block_hash\":\"056ca4126781e0ab7368278c626b94385abc5958f2cd34e6cd8e79bc06576647\",\"block_height\":5179633,\"epoch_no\":313,\"absolute_slot\":133787823,\"tx_timestamp\":1789471023,\"cbor\":\"84a300d90102818258201297a54e93cb923bdb8fa8bb54e0604ef265b387e4fbfe879b047501d9d1e06f01018382581d60915b5072c5f3c9fbd1adadbbe8dba78ed10a98c1bb747a8a6013174c1a004989cb82581d60915b5072c5f3c9fbd1adadbbe8dba78ed10a98c1bb747a8a6013174c1a00438da682581d604b3248cda851ae53798ce3e29394b009e5479ca22932eb2d59f7ad711b0000000248dc5e35021a00028e0da100d90102818258202758c4adbf8fb7c532dc6db4ecd2a208f7e7e5cb97c0944639e8ae137d147bab58407be7fa5964ce9a373673e521b9f746fb6d61946b47e61054e78361ee3d5fe24f0a6d815d4e55e33239d4505556f52f1d7ac380c03ae286c573a21e078cda3e0ff5f6\"}]",
+    "headers": [
+      [
+        "date",
+        "Wed, 09 Dec 2026 01:26:08 GMT"
+      ],
+      [
+        "content-range",
+        "0-0/*"
+      ],
+      [
+        "content-length",
+        "810"
+      ],
+      [
+        "content-type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "vary",
+        "Origin"
+      ],
+      [
+        "access-control-allow-headers",
+        "Content-Type, Accept, Authorization"
+      ],
+      [
+        "access-control-allow-methods",
+        "GET, HEAD, OPTIONS, POST, PATCH"
+      ],
+      [
+        "access-control-max-age",
+        "600"
+      ],
+      [
+        "x-frame-options",
+        "DENY"
+      ]
+    ],
+    "status": 200
+  },
+  "recorded_at": "2026-12-09T01:26:08.126135493Z",
+  "request": {
+    "body": {
+      "json": {
+        "_tx_hashes": [
+          "2d7c011c7850386cc89be7923c2b91c9e1c368f747b381c218bca488b7a33a39"
+        ]
+      }
+    },
+    "call": "tx_cbor",
+    "method": "POST",
+    "path": "/tx_cbor",
+    "query": []
+  },
+  "schema_revision": "v1.4.2",
+  "sha256": "ed7131ffb89c3ab109cff01afa775669bf376185f405db66b9d3255550383c36"
+}

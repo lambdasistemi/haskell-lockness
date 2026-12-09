@@ -1,0 +1,290 @@
+{- |
+Module      : Lockness.Koios.NetworkTimeSpec
+Description : The network time, answered from pinned material
+Copyright   : (c) lambdasistemi, 2026
+License     : Apache-2.0
+
+The era history is pinned in the configuration (a plain JSON file of the
+fixtures, read here without the code under test). Koios is asked for its
+genesis only to refuse a pin that does not describe the network it serves.
+-}
+module Lockness.Koios.NetworkTimeSpec (spec, loadPinned) where
+
+import Control.Monad (forM_, void)
+import Data.Aeson (Value (..), eitherDecodeFileStrict')
+import Data.Aeson qualified as Aeson
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString.Lazy qualified as LBS
+import Data.List.NonEmpty (NonEmpty (..))
+import Data.List.NonEmpty qualified as NE
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Vector qualified as V
+import Lockness.Koios.Harness
+import Lockness.Koios.Provider (Config (..), koiosProviderVia)
+import Lockness.Koios.Scripted
+import Lockness.Koios.Transport
+    ( HttpMethod (..)
+    , HttpRequest (..)
+    , Transport (..)
+    )
+import Lockness.Seam.Objects
+import Lockness.Seam.Provider (Exchange (..))
+import System.FilePath ((</>))
+import Test.Hspec
+    ( Spec
+    , describe
+    , expectationFailure
+    , it
+    , runIO
+    , shouldBe
+    )
+
+spec :: [Recording] -> Spec
+spec recordings = describe "network time" $ do
+    pinned <- runIO loadPinned
+    let pinnedConfig = configured{configNetworkTime = Just pinned}
+    it "answers the pinned material, without a witness" $ do
+        Opened{openedExchange, openedRequests} <-
+            openWith pinnedConfig recordings
+        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        fmap answerValue answer `shouldBe` Right pinned
+        fmap answerWitness answer `shouldBe` Right Nothing
+        roundTrips (AnswerNetworkTime <$> answer)
+        openedRequests >>= (`shouldBe` [genesisRequest])
+    it "answers a pin whose last era is open" $ do
+        let open = onLast (\era -> era{eraEnd = Nothing}) pinned
+        Opened{openedExchange} <-
+            openWith configured{configNetworkTime = Just open} recordings
+        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        fmap answerValue answer `shouldBe` Right open
+    it "is not covered when no era history is pinned, and asks nothing" $ do
+        Opened{openedExchange, openedRequests} <- openOver recordings
+        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        void answer
+            `shouldBe` Left (RefuseNotCovered (NotCoveredRefusal OperationNetworkTime))
+        openedRequests >>= (`shouldBe` [])
+    describe "a pin that disagrees with the genesis of Koios" $ do
+        let refusing (name, part, edited) = it ("is refused: " <> name) $ do
+                exchange <-
+                    exchangeWith
+                        recordings
+                        pinnedConfig{configNetworkTime = Just edited}
+                        id
+                answer <- exchangeNetworkTime exchange NetworkTimeRequest
+                unavailableWith part answer
+        forM_
+            [
+                ( "the system start"
+                , "system start"
+                , pinned{systemStart = systemStart pinned + 1000}
+                )
+            ,
+                ( "the system start by a second before"
+                , "system start"
+                , pinned{systemStart = systemStart pinned - 1000}
+                )
+            ,
+                ( "the epoch size of the current era"
+                , "epoch size"
+                , onLast (\era -> era{eraEpochSize = 432001}) pinned
+                )
+            ,
+                ( "the slot length of the current era"
+                , "slot length"
+                , onLast (\era -> era{eraSlotLength = 1001}) pinned
+                )
+            ]
+            refusing
+    describe "a genesis of Koios that disagrees with the pin" $ do
+        let refusing (name, part, edit) = it ("is refused: " <> name) $ do
+                exchange <- exchangeWith recordings pinnedConfig edit
+                answer <- exchangeNetworkTime exchange NetworkTimeRequest
+                unavailableWith part answer
+        forM_
+            [ ("another network", "network", setGenesis "networkmagic" (String "2"))
+            ,
+                ( "a later system start"
+                , "system start"
+                , setGenesis "systemstart" (Number 1654041601)
+                )
+            ,
+                ( "a longer epoch"
+                , "epoch size"
+                , setGenesis "epochlength" (String "432001")
+                )
+            ,
+                ( "a shorter slot"
+                , "slot length"
+                , setGenesis "slotlength" (String "0.5")
+                )
+            ,
+                ( "a slot length that is no number"
+                , "slot length"
+                , setGenesis "slotlength" (String "one")
+                )
+            , ("no system start", "system start", dropGenesis "systemstart")
+            , ("no epoch length", "epoch size", dropGenesis "epochlength")
+            , ("no slot length", "slot length", dropGenesis "slotlength")
+            , ("no network magic", "network", dropGenesis "networkmagic")
+            ]
+            refusing
+    it "checks the pin against Koios at every read" $ do
+        Opened{openedExchange, openedRequests} <-
+            openWith pinnedConfig recordings
+        _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        openedRequests >>= (`shouldBe` [genesisRequest, genesisRequest])
+    describe "a pin that is not an era history" $
+        forM_ (malformed pinned) $ \(name, bad) ->
+            it ("is refused when the provider is built: " <> name) $ do
+                (transport, _) <- scriptedTransport recordings
+                built <-
+                    koiosProviderVia
+                        transport
+                        configured{configNetworkTime = Just bad}
+                case built of
+                    Left _ -> pure ()
+                    Right _ -> expectationFailure "the pin was accepted"
+
+-- | Pins that no era history is: each is the fixture with one fault.
+malformed :: NetworkTime -> [(String, NetworkTime)]
+malformed pinned =
+    [
+        ( "the first era does not start at the origin"
+        , onNth 0 (\e -> e{eraStart = (eraStart e){boundSlot = 1}}) pinned
+        )
+    ,
+        ( "a gap between two eras"
+        , onNth
+            2
+            ( \e -> e{eraStart = (eraStart e){boundSlot = boundSlot (eraStart e) + 1}}
+            )
+            pinned
+        )
+    ,
+        ( "an era that is open before the last"
+        , onNth 0 (\e -> e{eraEnd = Nothing}) pinned
+        )
+    ,
+        ( "an era that ends before it starts"
+        , onNth
+            2
+            (\e -> e{eraEnd = fmap (\b -> b{boundTime = 0}) (eraEnd e)})
+            pinned
+        )
+    , ("an epoch size of zero", onNth 1 (\e -> e{eraEpochSize = 0}) pinned)
+    , ("a slot length of zero", onNth 3 (\e -> e{eraSlotLength = 0}) pinned)
+    ,
+        ( "an end epoch that does not follow from the slots"
+        , onLast
+            ( \e ->
+                e{eraEnd = fmap (\b -> b{boundEpoch = boundEpoch b + 1}) (eraEnd e)}
+            )
+            pinned
+        )
+    ,
+        ( "an end time that does not follow from the slots"
+        , onLast
+            ( \e -> e{eraEnd = fmap (\b -> b{boundTime = boundTime b + 1}) (eraEnd e)}
+            )
+            pinned
+        )
+    ]
+
+-- ---------------------------------------------------------------------
+-- The pinned material, read from the fixture
+
+loadPinned :: IO NetworkTime
+loadPinned =
+    eitherDecodeFileStrict'
+        ("test/fixtures/network-time" </> "preprod.json")
+        >>= either fail (pure . networkTimeOf)
+
+networkTimeOf :: Value -> NetworkTime
+networkTimeOf v =
+    NetworkTime
+        { systemStart = number "system-start" v
+        , systemEras = case [eraOf e | e <- listAt "eras" v] of
+            first : rest -> first :| rest
+            [] -> error "no eras"
+        }
+  where
+    listAt key (Object o) | Just (Array xs) <- KM.lookup (Key.fromText key) o = V.toList xs
+    listAt key _ = error ("no list " <> T.unpack key)
+    eraOf e =
+        EraSummary
+            { eraStart = boundOf (field "start" e)
+            , eraEnd = case field "end" e of
+                Null -> Nothing
+                b -> Just (boundOf b)
+            , eraEpochSize = number "epoch-size" e
+            , eraSlotLength = number "slot-length" e
+            , eraSafeZone = number "safe-zone" e
+            }
+    boundOf b =
+        EraBound
+            { boundTime = number "time" b
+            , boundSlot = number "slot" b
+            , boundEpoch = number "epoch" b
+            }
+    field key (Object o) | Just x <- KM.lookup (Key.fromText key) o = x
+    field key _ = error ("no field " <> T.unpack key)
+
+-- | The pin with its last era edited.
+onLast :: (EraSummary -> EraSummary) -> NetworkTime -> NetworkTime
+onLast f time = onNth (NE.length (systemEras time) - 1) f time
+
+-- | The pin with one era edited, counting from zero.
+onNth
+    :: Int -> (EraSummary -> EraSummary) -> NetworkTime -> NetworkTime
+onNth n f time =
+    time
+        { systemEras =
+            NE.fromList (zipWith pick [0 ..] (NE.toList (systemEras time)))
+        }
+  where
+    pick i e = if i == n then f e else e
+
+-- ---------------------------------------------------------------------
+-- The genesis of Koios, edited
+
+genesisRequest :: HttpRequest
+genesisRequest =
+    HttpRequest
+        { httpMethod = Get
+        , httpPath = "/genesis"
+        , httpQuery = []
+        , httpBody = Nothing
+        }
+
+-- | An exchange over the recordings with the genesis answer edited.
+exchangeWith
+    :: [Recording]
+    -> Config
+    -> (Value -> Value)
+    -> IO Exchange
+exchangeWith recordings config edit = do
+    exchangeOverWith config $ \request ->
+        if request == genesisRequest
+            then case recordedBody recordings genesisRequest >>= Aeson.decodeStrict' of
+                Just rows ->
+                    pure (Right (jsonResponse (LBS.toStrict (Aeson.encode (edit rows)))))
+                Nothing -> error "no recorded genesis"
+            else transportSend (transportOver recordings) request
+
+setGenesis :: Text -> Value -> Value -> Value
+setGenesis key new = onGenesis (KM.insert (Key.fromText key) new)
+
+dropGenesis :: Text -> Value -> Value
+dropGenesis key = onGenesis (KM.delete (Key.fromText key))
+
+onGenesis :: (KM.KeyMap Value -> KM.KeyMap Value) -> Value -> Value
+onGenesis f = \case
+    Array rows -> Array (fmap row rows)
+    other -> other
+  where
+    row = \case
+        Object o -> Object (f o)
+        other -> other

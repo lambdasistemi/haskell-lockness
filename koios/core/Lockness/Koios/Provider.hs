@@ -76,6 +76,10 @@ data Config = Config
     -- ^ rows asked for per page
     , configPageCeiling :: Int
     -- ^ most pages one query reads
+    , configNetworkTime :: Maybe NetworkTime
+    {- ^ the pinned system start and era summaries that @network-time@ is
+    answered from; without it that operation is not covered
+    -}
     }
     deriving stock (Eq, Show)
 
@@ -87,6 +91,7 @@ defaultConfig network url =
         , configBaseUrl = url
         , configPageSize = 1000
         , configPageCeiling = 100
+        , configNetworkTime = Nothing
         }
 
 -- | Why a read stopped.

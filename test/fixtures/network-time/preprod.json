@@ -1,0 +1,26 @@
+{
+  "system-start": 1654041600000,
+  "eras": [
+    {"start": {"time": 0, "slot": 0, "epoch": 0},
+     "end": {"time": 1728000000, "slot": 86400, "epoch": 4},
+     "epoch-size": 21600, "slot-length": 20000, "safe-zone": 4320},
+    {"start": {"time": 1728000000, "slot": 86400, "epoch": 4},
+     "end": {"time": 2160000000, "slot": 518400, "epoch": 5},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600},
+    {"start": {"time": 2160000000, "slot": 518400, "epoch": 5},
+     "end": {"time": 2592000000, "slot": 950400, "epoch": 6},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600},
+    {"start": {"time": 2592000000, "slot": 950400, "epoch": 6},
+     "end": {"time": 3024000000, "slot": 1382400, "epoch": 7},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600},
+    {"start": {"time": 3024000000, "slot": 1382400, "epoch": 7},
+     "end": {"time": 5184000000, "slot": 3542400, "epoch": 12},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600},
+    {"start": {"time": 5184000000, "slot": 3542400, "epoch": 12},
+     "end": {"time": 70416000000, "slot": 68774400, "epoch": 163},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600},
+    {"start": {"time": 70416000000, "slot": 68774400, "epoch": 163},
+     "end": {"time": 137376000000, "slot": 135734400, "epoch": 318},
+     "epoch-size": 432000, "slot-length": 1000, "safe-zone": 129600}
+  ]
+}

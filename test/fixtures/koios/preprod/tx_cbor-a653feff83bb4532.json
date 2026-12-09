@@ -1,0 +1,60 @@
+{
+  "answer": {
+    "body": "[{\"tx_hash\":\"801a215bd2f86d8a87d73f3819ea848f3666739a57b13d3af9bf30c5164b72c7\",\"block_hash\":\"80ca3925fe9278ee08db3fdfb8c4449e2e0bd4f427f819968ac97a723cdae776\",\"block_height\":5179939,\"epoch_no\":313,\"absolute_slot\":133795174,\"tx_timestamp\":1789478374,\"cbor\":\"84a300d90102818258203034441fe32a07924c2b009317d1380d58663e2ce294423b8f97397843860976070182a300581d7067f907d5323b46eae9a6ee799bb0539ac482c869f957d046ff0cd7e6011a002b35d6028201d8185888d8799fd8799fd8799f5820bb41081f54d9c2cad883dbefe690affb0db49cff800e7574822fd1f57d76e778ff581c4b3248cda851ae53798ce3e29394b009e5479ca22932eb2d59f7ad714772742d6f766572d8799f5820de7e424a988efea4c02a178947ced9dc6215a05a4bb31a93b5dcb476b65c3a7cff1a000f42401b000001a0a5387167ffff82581d604b3248cda851ae53798ce3e29394b009e5479ca22932eb2d59f7ad711b000000023c4e2e4d021a0002a09da100d90102818258202758c4adbf8fb7c532dc6db4ecd2a208f7e7e5cb97c0944639e8ae137d147bab584083a7275d4c8420e20686a80e51a5b3931c0a5f7edaf86bc24d999ff94af7516003ed622bcb2dc35002b4def04e49bb1d0fb41500dbd19c792016eb37db6f3c01f5f6\"}]",
+    "headers": [
+      [
+        "date",
+        "Wed, 09 Dec 2026 01:26:09 GMT"
+      ],
+      [
+        "content-range",
+        "0-0/*"
+      ],
+      [
+        "content-length",
+        "1026"
+      ],
+      [
+        "content-type",
+        "application/json; charset=utf-8"
+      ],
+      [
+        "vary",
+        "Origin"
+      ],
+      [
+        "access-control-allow-headers",
+        "Content-Type, Accept, Authorization"
+      ],
+      [
+        "access-control-allow-methods",
+        "GET, HEAD, OPTIONS, POST, PATCH"
+      ],
+      [
+        "access-control-max-age",
+        "600"
+      ],
+      [
+        "x-frame-options",
+        "DENY"
+      ]
+    ],
+    "status": 200
+  },
+  "recorded_at": "2026-12-09T01:26:09.840979340Z",
+  "request": {
+    "body": {
+      "json": {
+        "_tx_hashes": [
+          "801a215bd2f86d8a87d73f3819ea848f3666739a57b13d3af9bf30c5164b72c7"
+        ]
+      }
+    },
+    "call": "tx_cbor",
+    "method": "POST",
+    "path": "/tx_cbor",
+    "query": []
+  },
+  "schema_revision": "v1.4.2",
+  "sha256": "a653feff83bb4532eb0643190eeaefa338ed499bb98b27f442190523f631501a"
+}

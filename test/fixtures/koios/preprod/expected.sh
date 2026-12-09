@@ -46,3 +46,85 @@ jq -n \
   --slurpfile cb tx_cbor-1cb0297beea6b634.json \
   '($st[0].answer.body|fromjson) as $s | ($cb[0].answer.body|fromjson|.[0]) as $c |
    [ {included: {slot: $c.absolute_slot, "block-hash": $c.block_hash, confirmations: $s[0].num_confirmations}}, "not-found" ]' > $out/inclusion.json
+
+# Protocol parameters: the format's names over the node's JSON of cli_protocol_params.
+# The ratios are typed from the decimal each recorded value shows (jq would turn
+# 0.0000721 into a binary fraction); the spec checks every typed ratio against the
+# recorded decimal.
+jq '.answer.body|fromjson| {
+  "min-fee-a": .txFeePerByte,
+  "min-fee-b": .txFeeFixed,
+  "max-block-body-size": .maxBlockBodySize,
+  "max-tx-size": .maxTxSize,
+  "max-block-header-size": .maxBlockHeaderSize,
+  "key-deposit": .stakeAddressDeposit,
+  "pool-deposit": .stakePoolDeposit,
+  "max-epoch": .poolRetireMaxEpoch,
+  "n-opt": .stakePoolTargetNum,
+  "pool-pledge-influence": {numerator: 3, denominator: 10},
+  "expansion-rate": {numerator: 3, denominator: 1000},
+  "treasury-growth-rate": {numerator: 1, denominator: 5},
+  "min-pool-cost": .minPoolCost,
+  "coins-per-utxo-byte": .utxoCostPerByte,
+  "cost-models": {"plutus-v1": .costModels.PlutusV1, "plutus-v2": .costModels.PlutusV2, "plutus-v3": .costModels.PlutusV3},
+  "execution-prices": {mem: {numerator: 577, denominator: 10000}, steps: {numerator: 721, denominator: 10000000}},
+  "max-tx-ex-units": {mem: .maxTxExecutionUnits.memory, steps: .maxTxExecutionUnits.steps},
+  "max-block-ex-units": {mem: .maxBlockExecutionUnits.memory, steps: .maxBlockExecutionUnits.steps},
+  "max-value-size": .maxValueSize,
+  "collateral-percentage": .collateralPercentage,
+  "max-collateral-inputs": .maxCollateralInputs,
+  "pool-voting-thresholds": {
+    "motion-no-confidence": {numerator: 51, denominator: 100},
+    "committee-normal": {numerator: 51, denominator: 100},
+    "committee-no-confidence": {numerator: 51, denominator: 100},
+    "hard-fork-initiation": {numerator: 51, denominator: 100},
+    "security-relevant-parameter": {numerator: 51, denominator: 100}},
+  "drep-voting-thresholds": {
+    "motion-no-confidence": {numerator: 67, denominator: 100},
+    "committee-normal": {numerator: 67, denominator: 100},
+    "committee-no-confidence": {numerator: 3, denominator: 5},
+    "update-constitution": {numerator: 3, denominator: 4},
+    "hard-fork-initiation": {numerator: 3, denominator: 5},
+    "pp-network-group": {numerator: 67, denominator: 100},
+    "pp-economic-group": {numerator: 67, denominator: 100},
+    "pp-technical-group": {numerator: 67, denominator: 100},
+    "pp-governance-group": {numerator: 3, denominator: 4},
+    "treasury-withdrawal": {numerator: 67, denominator: 100}},
+  "min-committee-size": .committeeMinSize,
+  "committee-term-limit": .committeeMaxTermLength,
+  "gov-action-validity-period": .govActionLifetime,
+  "gov-action-deposit": .govActionDeposit,
+  "drep-deposit": .dRepDeposit,
+  "drep-inactivity-period": .dRepActivity,
+  "min-fee-ref-script-cost-per-byte": {numerator: .minFeeRefScriptCostPerByte, denominator: 1},
+  "protocol-version": {major: .protocolVersion.major, minor: .protocolVersion.minor}
+}' cli_protocol_params-b777448425778d13.json > $out/protocol-parameters.json
+
+# Script registration: whether the recorded account status is "registered";
+# no row at all is not registered.
+for f in account_info-36dfec0628fd2438.json account_info-92126d2baecfd2ef.json account_info-6cd611bf56e10292.json; do
+  jq '{"stake-address": .request.body.json._stake_addresses[0],
+       registered: ((.answer.body|fromjson|first?|.status?) == "registered")}' "$f"
+done | jq -s . > $out/script-registered.json
+
+# Mint record of the asset of asset_info-dadb...: its minting transaction and
+# supply from asset_info, the inputs of that transaction from tx_info.
+jq -n --slurpfile a asset_info-dadb6aeb4ee15277.json --slurpfile t tx_info-50d55eadd1bb0028.json \
+  '($a[0].answer.body|fromjson|.[0]) as $asset | ($t[0].answer.body|fromjson|.[0]) as $tx |
+   {"mint-tx": $asset.minting_tx_hash,
+    spent: ($tx.inputs|map("\(.tx_hash)#\(.tx_index)")),
+    supply: ($asset.total_supply|tonumber)}' > $out/mint-record.json
+
+# History of the asset of asset_txs-8569...: one entry per block height, with
+# the point of the block from the recorded tx_cbor answers of its transactions.
+jq -s '
+  (map(select(.request.call == "tx_cbor") | (.answer.body|fromjson|.[]?))
+   | map({key: .tx_hash, value: {slot: .absolute_slot, hash: .block_hash, height: .block_height}})
+   | from_entries) as $at
+  | (map(select(.request.call == "asset_txs" and .request.query[0][1] != ""))
+     | .[0].answer.body | fromjson) as $rows
+  | [ $rows | group_by(.block_height)[]
+      | {height: .[0].block_height,
+         slot: $at[.[0].tx_hash].slot,
+         "block-hash": $at[.[0].tx_hash].hash,
+         txs: (map(.tx_hash) | sort)} ]' tx_cbor-*.json asset_txs-8569a108d583aa5b.json > $out/history-bb41.json

@@ -1,0 +1,8 @@
+{
+  "mint-tx": "f6176eace63a9ce49e3e71630dd64b7400cc391888539f970b56ffd3b6930551",
+  "spent": [
+    "31b69c4e4e6ed3370b5841c68a0d47ebba70d10a5ffcdcc0e6ca0743ef6d8c97#0",
+    "9c823210f66bafdacb067e974324d582d1f95fadf7ce72bd53ef9365ee287635#1"
+  ],
+  "supply": 1
+}

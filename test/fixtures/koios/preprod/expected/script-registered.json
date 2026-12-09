@@ -1,0 +1,14 @@
+[
+  {
+    "stake-address": "stake_test17zy7ujlley7twgsnlqmpkue5338vgkqucz2uky864020czgktxcpl",
+    "registered": true
+  },
+  {
+    "stake-address": "stake_test17r5ar06gltlpcvvtuv7e7p06x9cn0mqaqsazsllqgwu32jss2sprr",
+    "registered": false
+  },
+  {
+    "stake-address": "stake_test17z9vj430t7mtaxumjyaw9tfvc8v7qw8h7upey4h34j0h5cseedkdf",
+    "registered": false
+  }
+]

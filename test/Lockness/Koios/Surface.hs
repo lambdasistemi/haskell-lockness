@@ -46,6 +46,7 @@ inScope =
                 , "configBaseUrl"
                 , "configPageSize"
                 , "configPageCeiling"
+                , "configNetworkTime"
                 , "koiosProviderVia"
                 , "Transport"
                 , "transportSend"
