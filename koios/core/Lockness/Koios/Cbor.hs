@@ -48,8 +48,11 @@ type Span = (Int, Int)
 -- | The parts of a transaction, as bytes of its CBOR.
 data Parts = Parts
     { partBody :: ByteString
+    -- ^ the transaction body
     , partWitnesses :: ByteString
+    -- ^ the witness set
     , partValid :: Bool
+    -- ^ the validity flag
     , partAuxiliary :: Maybe ByteString
     -- ^ absent when the CBOR holds null
     }

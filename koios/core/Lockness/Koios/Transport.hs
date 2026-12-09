@@ -27,18 +27,24 @@ data HttpMethod = Get | Post
 -- | One request: the path below the base URL, its query and its JSON body.
 data HttpRequest = HttpRequest
     { httpMethod :: HttpMethod
+    -- ^ get or post
     , httpPath :: Text
     -- ^ with its leading slash
     , httpQuery :: [(Text, Text)]
+    -- ^ the query parameters
     , httpBody :: Maybe Value
+    -- ^ the JSON body of a post
     }
     deriving stock (Eq, Show)
 
 -- | One raw answer: status, headers with lower-case names, and body.
 data HttpResponse = HttpResponse
     { httpStatus :: Int
+    -- ^ the status code
     , httpHeaders :: [(Text, Text)]
+    -- ^ the headers
     , httpResponseBody :: ByteString
+    -- ^ the body, as received
     }
     deriving stock (Eq, Show)
 
@@ -47,4 +53,5 @@ data HttpResponse = HttpResponse
 -}
 newtype Transport = Transport
     { transportSend :: HttpRequest -> IO (Either Text HttpResponse)
+    -- ^ the answer to one request, or why there is none
     }

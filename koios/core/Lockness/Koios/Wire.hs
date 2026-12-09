@@ -224,11 +224,15 @@ rows decoder = \case
 -- | An output of a listing: its transaction and index, and whether it is spent.
 data UtxoRow = UtxoRow
     { utxoTx :: ByteString
+    -- ^ the transaction that created the output
     , utxoIndex :: Word64
+    -- ^ the position of the output
     , utxoSpent :: Bool
+    -- ^ whether the output is spent
     }
     deriving stock (Eq, Show)
 
+-- | The rows of an output listing.
 decodeUtxoRows :: [Value] -> Either Text [UtxoRow]
 decodeUtxoRows = traverse (either (Left . T.pack) Right . parseEither row)
   where
@@ -249,12 +253,17 @@ decodeAssetNames =
 -- | The tip row.
 data TipRow = TipRow
     { tipRowHash :: ByteString
+    -- ^ the block hash
     , tipRowSlot :: Word64
+    -- ^ the absolute slot
     , tipRowHeight :: Word64
+    -- ^ the block height
     , tipRowTime :: Word64
+    -- ^ the block time, in seconds
     }
     deriving stock (Eq, Show)
 
+-- | The first row of a tip answer.
 decodeTip :: Value -> Either Text TipRow
 decodeTip body = do
     list <- rows row body
@@ -281,13 +290,19 @@ decodeNetworkMagic body = do
 -- | A transaction as the service holds it: where, and its CBOR.
 data CborRow = CborRow
     { cborTx :: ByteString
+    -- ^ the transaction id
     , cborBlock :: ByteString
+    -- ^ the block hash
     , cborSlot :: Word64
+    -- ^ the absolute slot of the block
     , cborHeight :: Maybe Word64
+    -- ^ the height of the block, when stated
     , cborBytes :: ByteString
+    -- ^ the CBOR of the transaction
     }
     deriving stock (Eq, Show)
 
+-- | The rows of a @tx_cbor@ answer.
 decodeCborRows :: Value -> Either Text [CborRow]
 decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
     CborRow
@@ -300,10 +315,13 @@ decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
 -- | Confirmations of a transaction; none when it is not on the chain.
 data StatusRow = StatusRow
     { statusTx :: ByteString
+    -- ^ the transaction id
     , statusConfirmations :: Maybe Word64
+    -- ^ the confirmations, when the transaction is on the chain
     }
     deriving stock (Eq, Show)
 
+-- | The rows of a @tx_status@ answer.
 decodeStatusRows :: Value -> Either Text [StatusRow]
 decodeStatusRows = rows $ withObject "tx_status" $ \o ->
     StatusRow
@@ -313,7 +331,9 @@ decodeStatusRows = rows $ withObject "tx_status" $ \o ->
 -- | An account as the service holds it: its address and registration.
 data AccountRow = AccountRow
     { accountAddress :: Text
+    -- ^ the stake address
     , accountStatus :: Text
+    -- ^ the registration status as Koios states it
     }
     deriving stock (Eq, Show)
 
@@ -327,9 +347,13 @@ transaction and its current supply.
 -}
 data AssetRow = AssetRow
     { assetRowPolicy :: ByteString
+    -- ^ the policy of the asset
     , assetRowName :: ByteString
+    -- ^ the name of the asset
     , assetMintingTx :: ByteString
+    -- ^ the latest minting transaction
     , assetSupply :: Integer
+    -- ^ the current supply
     }
     deriving stock (Eq, Show)
 
@@ -350,7 +374,9 @@ decodeAssetRows = rows $ withObject "asset_info" $ \o ->
 -- | A transaction as @tx_info@ lists it: its id and the outputs it spends.
 data TxInfoRow = TxInfoRow
     { infoTx :: ByteString
+    -- ^ the transaction id
     , infoInputs :: [(ByteString, Word64)]
+    -- ^ the references of the outputs it spends
     }
     deriving stock (Eq, Show)
 
@@ -367,7 +393,9 @@ decodeTxInfoRows = rows $ withObject "tx_info" $ \o ->
 -- | A transaction of an asset's listing and the height of its block.
 data AssetTxRow = AssetTxRow
     { assetTxId :: ByteString
+    -- ^ the transaction id
     , assetTxHeight :: Word64
+    -- ^ the height of its block
     }
     deriving stock (Eq, Show)
 

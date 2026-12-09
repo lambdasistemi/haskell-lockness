@@ -114,20 +114,29 @@ type LayerZero = 'Profile 'False NoKinds
 
 -- | The value of a type-level boolean.
 data SBool (b :: Bool) where
+    -- | the value of the type-level true
     STrue :: SBool 'True
+    -- | the value of the type-level false
     SFalse :: SBool 'False
 
 -- | The value of a type-level evidence kind.
 data SKind (k :: EvidenceKind) where
+    -- | address membership
     SAddressMembership :: SKind 'AddressMembership
+    -- | address completeness
     SAddressCompleteness :: SKind 'AddressCompleteness
+    -- | asset membership
     SAssetMembership :: SKind 'AssetMembership
+    -- | asset completeness
     SAssetCompleteness :: SKind 'AssetCompleteness
+    -- | the protocol parameters
     SProtocolParameters :: SKind 'ProtocolParametersKind
+    -- | the era history
     SEraHistory :: SKind 'EraHistoryKind
 
 -- | The value of a set of evidence kinds.
 data SKinds (ks :: Kinds) where
+    -- | a flag for each evidence kind, in the order of the kinds
     SKinds
         :: SBool a
         -> SBool b
@@ -141,7 +150,9 @@ data SKinds (ks :: Kinds) where
 kind: the type has no other inhabitant.
 -}
 data SProfile (p :: Profile) where
+    -- | a profile that binds no point
     SUnbound :: SProfile ('Profile 'False NoKinds)
+    -- | a profile that binds points and declares the given kinds
     SBound :: SKinds ks -> SProfile ('Profile 'True ks)
 
 -- | The evidence kind a singleton stands for.
@@ -195,6 +206,7 @@ of a kind the profile does not declare, so there is none at all for a
 profile that declares no evidence.
 -}
 data Evidence (p :: Profile) (a :: Type) where
+    -- | evidence of a kind the profile declares, with its payload
     Evidence :: (Declares k p) => SKind k -> a -> Evidence p a
 
 -- | The kind of the evidence.
@@ -265,6 +277,7 @@ data Requirement
 
 -- | The value of a requirement.
 data SRequirement (r :: Requirement) where
+    -- | a snapshot flag and the kinds required
     SRequirement
         :: SBool snapshot -> SKinds ks -> SRequirement ('Requirement snapshot ks)
 
@@ -276,6 +289,7 @@ needNothing = SRequirement SFalse noKinds
 needSnapshot :: SRequirement ('Requirement 'True NoKinds)
 needSnapshot = SRequirement STrue noKinds
 
+-- | no evidence kind
 noKinds :: SKinds NoKinds
 noKinds = SKinds SFalse SFalse SFalse SFalse SFalse SFalse
 
@@ -283,6 +297,7 @@ noKinds = SKinds SFalse SFalse SFalse SFalse SFalse SFalse
 type family SetSnapshot (r :: Requirement) :: Requirement where
     SetSnapshot ('Requirement _ ks) = 'Requirement 'True ks
 
+-- | the requirement with a snapshot required as well
 andSnapshot :: SRequirement r -> SRequirement (SetSnapshot r)
 andSnapshot (SRequirement _ ks) = SRequirement STrue ks
 
@@ -302,6 +317,7 @@ type family SetKind (k :: EvidenceKind) (ks :: Kinds) :: Kinds where
         'Kinds a b c d 'True f
     SetKind 'EraHistoryKind ('Kinds a b c d e _) = 'Kinds a b c d e 'True
 
+-- | the requirement with one more evidence kind required
 andEvidence
     :: SKind k -> SRequirement r -> SRequirement (SetEvidence k r)
 andEvidence kind (SRequirement snapshot (SKinds a b c d e f)) =
@@ -315,6 +331,7 @@ andEvidence kind (SRequirement snapshot (SKinds a b c d e f)) =
 
 -- | A requirement given as data.
 data SomeRequirement where
+    -- | a requirement whose type is hidden
     SomeRequirement :: SRequirement r -> SomeRequirement
 
 {- | A requirement from data: whether a snapshot is required and the
@@ -356,6 +373,7 @@ data Capability
 
 -- | A constraint held as a value.
 data Dict (c :: Constraint) where
+    -- | a constraint that holds, as a value
     Dict :: (c) => Dict c
 
 -- | Every capability that is missing, or nothing missing.
@@ -443,6 +461,7 @@ type family BindingOf (p :: Profile) :: Type where
 
 -- | The declaration of a session: its profile as a type, and its binding.
 data Declaration where
+    -- | a profile and the binding that agrees with it
     Declaration :: SProfile p -> BindingOf p -> Declaration
 
 {- | The profile a session declares, as a type, or why the declaration is

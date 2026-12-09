@@ -21,7 +21,9 @@ import Lockness.Seam.Objects (Network (..), NetworkTime)
 -- | Where the service is, which network it serves and how it is paged.
 data Config = Config
     { configNetwork :: Network
+    -- ^ the network the service serves
     , configBaseUrl :: Text
+    -- ^ the base URL of the service
     , configPageSize :: Int
     -- ^ rows asked for per page
     , configPageCeiling :: Int
@@ -38,7 +40,9 @@ from. A pin of another network than the one the provider serves is refused.
 -}
 data PinnedNetworkTime = PinnedNetworkTime
     { pinnedNetwork :: Network
+    -- ^ the network the era history was taken from
     , pinnedTime :: NetworkTime
+    -- ^ the system start and the era summaries
     }
     deriving stock (Eq, Show)
 

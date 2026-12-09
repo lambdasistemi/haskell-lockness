@@ -57,15 +57,19 @@ data Failure
     = Unavailable Text
     | NotCovered OperationName
 
+-- | A read: its value, or why it stopped.
 type Step = ExceptT Failure IO
 
+-- | The value of a decoding, or the reason it is refused as unavailable.
 liftEither :: Either Text a -> Step a
 liftEither = either (throwE . Unavailable) pure
 
+-- | One unpaged call, decoded.
 single' :: Transport -> HttpRequest -> Step Value
 single' transport request =
     liftIO (single transport request) >>= liftEither
 
+-- | Every row of a paged call, in the given order.
 pagedRows
     :: Transport -> Config -> Text -> HttpRequest -> Step [Value]
 pagedRows transport config order request =
@@ -79,6 +83,7 @@ pagedRows transport config order request =
         )
         >>= liftEither
 
+-- | A list cut into pieces of at most the given size.
 batches :: Int -> [a] -> [[a]]
 batches _ [] = []
 batches n xs = let (here, rest) = splitAt n xs in here : batches n rest
@@ -172,5 +177,6 @@ liveOutput parts regular returned index
         | otherwise =
             listToMaybe (drop (fromInteger (toInteger index)) outputs)
 
+-- | The lower-case hexadecimal text of bytes.
 hexText :: ByteString -> Text
 hexText = TE.decodeUtf8 . Base16.encode

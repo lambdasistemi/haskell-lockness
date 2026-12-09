@@ -63,7 +63,8 @@ let
         export HOME
         work=$(mktemp -d)
         mapfile -t files < <(find src koios -name '*.hs' | sort)
-        haddock --html --odir "$work/html" \
+        haddock --html --hoogle --package-name=haskell-lockness \
+          --odir "$work/html" \
           --optghc=-hide-package=base16 \
           --optghc=-XGHC2021 \
           --optghc=-XDerivingStrategies \
@@ -81,6 +82,24 @@ let
         fi
         if grep -E '^ *[0-9]+% ' "$work/log" | grep -qv '^ *100%'; then
           echo "undocumented exports: see the lists above"
+          exit 1
+        fi
+        # Haddock's coverage does not count record selectors. Its hoogle
+        # listing shows the documentation of each export above it, so a
+        # selector line that no comment line precedes is undocumented.
+        listing=$(find "$work/html" -name '*.txt')
+        if [ -z "$listing" ]; then
+          echo "haddock wrote no hoogle listing"
+          exit 1
+        fi
+        undocumented=$(awk '
+          /^module / { module = $2 }
+          /^\[[A-Za-z0-9_'"'"']+\] ::/ && previous !~ /^--/ { print module ": " $1 }
+          { previous = $0 }
+        ' "$listing")
+        if [ -n "$undocumented" ]; then
+          echo "undocumented record selectors:"
+          echo "$undocumented"
           exit 1
         fi
       '';
