@@ -1,0 +1,250 @@
+{- |
+Module      : Lockness.Koios.Wire
+Description : The Koios requests the backend makes and the rows it reads
+Copyright   : (c) lambdasistemi, 2026
+License     : Apache-2.0
+
+The request of each Koios call the backend makes, and the decoding of the
+rows the answers carry. The rows are read only for what the Lockness
+objects need: which transaction and output index to cut out of a
+transaction's CBOR, and the values the format carries as values (tip,
+network magic, confirmations, the block of a transaction).
+-}
+module Lockness.Koios.Wire
+    ( -- * Requests
+      tipRequest
+    , genesisRequest
+    , addressUtxosRequest
+    , assetUtxosRequest
+    , policyAssetListRequest
+    , referenceScriptUtxosRequest
+    , utxoInfoRequest
+    , txCborRequest
+    , txStatusRequest
+    , outputOrder
+
+      -- * Rows
+    , UtxoRow (..)
+    , decodeUtxoRows
+    , decodeAssetNames
+    , TipRow (..)
+    , decodeTip
+    , decodeNetworkMagic
+    , CborRow (..)
+    , decodeCborRows
+    , StatusRow (..)
+    , decodeStatusRows
+    ) where
+
+import Data.Aeson
+    ( Value (..)
+    , object
+    , withObject
+    , (.:)
+    , (.:?)
+    , (.=)
+    )
+import Data.Aeson.Types (Parser, parseEither)
+import Data.ByteString (ByteString)
+import Data.ByteString.Base16 qualified as Base16
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Vector qualified as V
+import Data.Word (Word64)
+import Lockness.Koios.Transport
+    ( HttpMethod (..)
+    , HttpRequest (..)
+    )
+
+get :: Text -> [(Text, Text)] -> HttpRequest
+get path query =
+    HttpRequest
+        { httpMethod = Get
+        , httpPath = path
+        , httpQuery = query
+        , httpBody = Nothing
+        }
+
+post :: Text -> Value -> HttpRequest
+post path body =
+    HttpRequest
+        { httpMethod = Post
+        , httpPath = path
+        , httpQuery = []
+        , httpBody = Just body
+        }
+
+hex :: ByteString -> Text
+hex = TE.decodeUtf8 . Base16.encode
+
+-- | The order of every output listing: by output reference.
+outputOrder :: Text
+outputOrder = "tx_hash.asc,tx_index.asc"
+
+-- | The chain tip.
+tipRequest :: HttpRequest
+tipRequest = get "/tip" []
+
+-- | The genesis of the network the service indexes.
+genesisRequest :: HttpRequest
+genesisRequest = get "/genesis" []
+
+-- | The unspent outputs at an address, given as its bech32 text.
+addressUtxosRequest :: Text -> HttpRequest
+addressUtxosRequest address =
+    post
+        "/address_utxos"
+        (object ["_addresses" .= [address], "_extended" .= True])
+
+-- | The unspent outputs holding any of the assets.
+assetUtxosRequest :: [(ByteString, ByteString)] -> HttpRequest
+assetUtxosRequest assets =
+    post
+        "/asset_utxos"
+        ( object
+            [ "_asset_list" .= [[hex policy, hex name] | (policy, name) <- assets]
+            , "_extended" .= True
+            ]
+        )
+
+-- | The names of the assets under a policy, in name order.
+policyAssetListRequest :: ByteString -> HttpRequest
+policyAssetListRequest policy =
+    get
+        "/policy_asset_list"
+        [("_asset_policy", hex policy), ("select", "asset_name")]
+
+-- | The unspent outputs whose reference script has one of the hashes.
+referenceScriptUtxosRequest :: [ByteString] -> HttpRequest
+referenceScriptUtxosRequest hashes =
+    post
+        "/reference_script_utxos"
+        (object ["_script_hashes" .= map hex hashes])
+
+-- | Whether each named output is spent.
+utxoInfoRequest :: [(ByteString, Word64)] -> HttpRequest
+utxoInfoRequest references =
+    post
+        "/utxo_info"
+        ( object
+            [ "_utxo_refs"
+                .= [hex txid <> "#" <> T.pack (show index) | (txid, index) <- references]
+            , "_extended" .= False
+            ]
+        )
+
+-- | The raw transactions.
+txCborRequest :: [ByteString] -> HttpRequest
+txCborRequest ids =
+    post "/tx_cbor" (object ["_tx_hashes" .= map hex ids])
+
+-- | Confirmations of transactions.
+txStatusRequest :: [ByteString] -> HttpRequest
+txStatusRequest ids =
+    post "/tx_status" (object ["_tx_hashes" .= map hex ids])
+
+-- ---------------------------------------------------------------------
+-- Rows
+
+fromHex :: Text -> Parser ByteString
+fromHex t = case Base16.decode (TE.encodeUtf8 t) of
+    Right b -> pure b
+    Left e -> fail ("not hexadecimal: " <> e)
+
+rows :: (Value -> Parser a) -> Value -> Either Text [a]
+rows decoder = \case
+    Array v ->
+        either
+            (Left . T.pack)
+            Right
+            (traverse (parseEither decoder) (V.toList v))
+    _ -> Left "not a list"
+
+-- | An output of a listing: its transaction and index, and whether it is spent.
+data UtxoRow = UtxoRow
+    { utxoTx :: ByteString
+    , utxoIndex :: Word64
+    , utxoSpent :: Bool
+    }
+    deriving stock (Eq, Show)
+
+decodeUtxoRows :: [Value] -> Either Text [UtxoRow]
+decodeUtxoRows = traverse (either (Left . T.pack) Right . parseEither row)
+  where
+    row = withObject "utxo" $ \o ->
+        UtxoRow
+            <$> (o .: "tx_hash" >>= fromHex)
+            <*> o .: "tx_index"
+            <*> (fromMaybe False <$> o .:? "is_spent")
+
+-- | The asset names of a policy listing, as bytes.
+decodeAssetNames :: [Value] -> Either Text [ByteString]
+decodeAssetNames =
+    traverse
+        ( either (Left . T.pack) Right
+            . parseEither (withObject "asset" (\o -> o .: "asset_name" >>= fromHex))
+        )
+
+-- | The tip row.
+data TipRow = TipRow
+    { tipRowHash :: ByteString
+    , tipRowSlot :: Word64
+    , tipRowHeight :: Word64
+    , tipRowTime :: Word64
+    }
+    deriving stock (Eq, Show)
+
+decodeTip :: Value -> Either Text TipRow
+decodeTip body = do
+    list <- rows row body
+    case list of
+        (first : _) -> Right first
+        [] -> Left "Koios knows no tip"
+  where
+    row = withObject "tip" $ \o ->
+        TipRow
+            <$> (o .: "hash" >>= fromHex)
+            <*> o .: "abs_slot"
+            <*> o .: "block_height"
+            <*> o .: "block_time"
+
+-- | The network magic of the service's own genesis.
+decodeNetworkMagic :: Value -> Either Text Word64
+decodeNetworkMagic body = do
+    list <- rows (withObject "genesis" (.: "networkmagic")) body
+    case list of
+        (String magic : _) | [(n, "")] <- reads (T.unpack magic) -> Right n
+        (Number n : _) -> Right (truncate n)
+        _ -> Left "Koios states no network magic"
+
+-- | A transaction as the service holds it: where, and its CBOR.
+data CborRow = CborRow
+    { cborTx :: ByteString
+    , cborBlock :: ByteString
+    , cborSlot :: Word64
+    , cborBytes :: ByteString
+    }
+    deriving stock (Eq, Show)
+
+decodeCborRows :: Value -> Either Text [CborRow]
+decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
+    CborRow
+        <$> (o .: "tx_hash" >>= fromHex)
+        <*> (o .: "block_hash" >>= fromHex)
+        <*> o .: "absolute_slot"
+        <*> (o .: "cbor" >>= fromHex)
+
+-- | Confirmations of a transaction; none when it is not on the chain.
+data StatusRow = StatusRow
+    { statusTx :: ByteString
+    , statusConfirmations :: Maybe Word64
+    }
+    deriving stock (Eq, Show)
+
+decodeStatusRows :: Value -> Either Text [StatusRow]
+decodeStatusRows = rows $ withObject "tx_status" $ \o ->
+    StatusRow
+        <$> (o .: "tx_hash" >>= fromHex)
+        <*> o .:? "num_confirmations"
