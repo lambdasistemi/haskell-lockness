@@ -28,6 +28,7 @@ import Lockness.Koios.Oracle
 import Lockness.Koios.ProtocolParametersSpec qualified as ProtocolParametersSpec
 import Lockness.Koios.Provider
     ( Config (..)
+    , PinnedNetworkTime (..)
     , defaultConfig
     , koiosProviderVia
     )
@@ -193,7 +194,11 @@ readsOf recordings = do
         "answers the six operations of the second half with the id of its session and no witness"
         $ do
             Opened{openedSession, openedExchange} <-
-                openWith configured{configNetworkTime = Just pinned} recordings
+                openWith
+                    configured
+                        { configNetworkTime = Just (PinnedNetworkTime preprod pinned)
+                        }
+                    recordings
             let session = sessionId openedSession
                 fresh = asset7c58
             parameters <-
@@ -501,6 +506,9 @@ surface = do
                        , ("configPageSize", True)
                        , ("configPageCeiling", True)
                        , ("configNetworkTime", True)
+                       , ("PinnedNetworkTime", True)
+                       , ("pinnedNetwork", True)
+                       , ("pinnedTime", True)
                        , ("koiosProviderVia", False)
                        , ("Transport", False)
                        , ("transportSend", False)

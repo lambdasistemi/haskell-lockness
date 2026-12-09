@@ -21,6 +21,7 @@ with recorded answers, is in a private sublibrary.
 module Lockness.Koios
     ( koiosProvider
     , Config (..)
+    , PinnedNetworkTime (..)
     , defaultConfig
     ) where
 
@@ -28,6 +29,7 @@ import Data.Text (Text)
 import Lockness.Koios.Http (httpTransport)
 import Lockness.Koios.Provider
     ( Config (..)
+    , PinnedNetworkTime (..)
     , defaultConfig
     , koiosProviderVia
     )

@@ -10,7 +10,7 @@ genesis only to refuse a pin that does not describe the network it serves.
 -}
 module Lockness.Koios.NetworkTimeSpec (spec, loadPinned) where
 
-import Control.Monad (forM_, void)
+import Control.Monad (forM_, unless, void)
 import Data.Aeson (Value (..), eitherDecodeFileStrict')
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
@@ -23,7 +23,11 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
 import Lockness.Koios.Harness
-import Lockness.Koios.Provider (Config (..), koiosProviderVia)
+import Lockness.Koios.Provider
+    ( Config (..)
+    , PinnedNetworkTime (..)
+    , koiosProviderVia
+    )
 import Lockness.Koios.Scripted
 import Lockness.Koios.Transport
     ( HttpMethod (..)
@@ -31,7 +35,7 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Exchange (..), Provider (..))
 import System.FilePath ((</>))
 import Test.Hspec
     ( Spec
@@ -45,7 +49,8 @@ import Test.Hspec
 spec :: [Recording] -> Spec
 spec recordings = describe "network time" $ do
     pinned <- runIO loadPinned
-    let pinnedConfig = configured{configNetworkTime = Just pinned}
+    let pin = PinnedNetworkTime preprod
+        pinnedConfig = configured{configNetworkTime = Just (pin pinned)}
     it "answers the pinned material, without a witness" $ do
         Opened{openedExchange, openedRequests} <-
             openWith pinnedConfig recordings
@@ -57,7 +62,7 @@ spec recordings = describe "network time" $ do
     it "answers a pin whose last era is open" $ do
         let open = onLast (\era -> era{eraEnd = Nothing}) pinned
         Opened{openedExchange} <-
-            openWith configured{configNetworkTime = Just open} recordings
+            openWith configured{configNetworkTime = Just (pin open)} recordings
         answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
         fmap answerValue answer `shouldBe` Right open
     it "is not covered when no era history is pinned, and asks nothing" $ do
@@ -71,7 +76,7 @@ spec recordings = describe "network time" $ do
                 exchange <-
                     exchangeWith
                         recordings
-                        pinnedConfig{configNetworkTime = Just edited}
+                        pinnedConfig{configNetworkTime = Just (pin edited)}
                         id
                 answer <- exchangeNetworkTime exchange NetworkTimeRequest
                 unavailableWith part answer
@@ -137,6 +142,75 @@ spec recordings = describe "network time" $ do
         _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
         _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
         openedRequests >>= (`shouldBe` [genesisRequest, genesisRequest])
+    describe "the network a pin is taken from" $ do
+        let earlierDiffer = onNth 0 (\e -> e{eraSafeZone = 1}) pinned
+        it "is refused when it is not the network the provider serves" $ do
+            (transport, _) <- scriptedTransport recordings
+            built <-
+                koiosProviderVia
+                    transport
+                    configured
+                        { configNetworkTime = Just (PinnedNetworkTime (Network 2) pinned)
+                        }
+            fault <- either pure (const (fail "the pin was accepted")) built
+            unless
+                ("network" `T.isInfixOf` fault)
+                (expectationFailure (T.unpack fault))
+        it
+            "is refused for a network with other earlier eras and the same current era"
+            $ do
+                (transport, _) <- scriptedTransport recordings
+                built <-
+                    koiosProviderVia
+                        transport
+                        ( configured
+                            { configNetwork = Network 2
+                            , configNetworkTime = Just (PinnedNetworkTime preprod earlierDiffer)
+                            }
+                        )
+                fault <- either pure (const (fail "the pin was accepted")) built
+                unless
+                    ("network" `T.isInfixOf` fault)
+                    (expectationFailure (T.unpack fault))
+        it "is refused by name when Koios serves another network than the pin" $ do
+            let other = Network 2
+            (transport, _) <- scriptedTransport recordings
+            provider <-
+                providerWith
+                    configured
+                        { configNetwork = other
+                        , configNetworkTime = Just (PinnedNetworkTime other pinned)
+                        }
+                    transport
+            acquired <- providerAcquire provider (Acquisition other AtLatest)
+            case acquired of
+                Left refusal -> fail (show refusal)
+                Right (_, exchange) -> do
+                    answer <- exchangeNetworkTime exchange NetworkTimeRequest
+                    unavailableWith "network" answer
+    describe "eras of no length before the active one" $ do
+        let empty = EraSummary (EraBound 0 0 0) (Just (EraBound 0 0 0)) 21600 20000 0
+            skipped =
+                pinned{systemEras = empty :| (empty : NE.toList (systemEras pinned))}
+        it "are part of a pin that is accepted and answered" $ do
+            Opened{openedExchange} <-
+                openWith configured{configNetworkTime = Just (pin skipped)} recordings
+            answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+            fmap answerValue answer `shouldBe` Right skipped
+        it "are refused when their end is not their start" $ do
+            (transport, _) <- scriptedTransport recordings
+            let late =
+                    pinned
+                        { systemEras =
+                            empty{eraEnd = Just (EraBound 1 0 0)} :| NE.toList (systemEras pinned)
+                        }
+            built <-
+                koiosProviderVia
+                    transport
+                    configured{configNetworkTime = Just (pin late)}
+            case built of
+                Left _ -> pure ()
+                Right _ -> expectationFailure "the pin was accepted"
     describe "a pin that is not an era history" $
         forM_ (malformed pinned) $ \(name, bad) ->
             it ("is refused when the provider is built: " <> name) $ do
@@ -144,7 +218,7 @@ spec recordings = describe "network time" $ do
                 built <-
                     koiosProviderVia
                         transport
-                        configured{configNetworkTime = Just bad}
+                        configured{configNetworkTime = Just (pin bad)}
                 case built of
                     Left _ -> pure ()
                     Right _ -> expectationFailure "the pin was accepted"

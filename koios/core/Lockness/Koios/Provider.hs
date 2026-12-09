@@ -16,6 +16,7 @@ supply the values the format carries as values.
 -}
 module Lockness.Koios.Provider
     ( Config (..)
+    , PinnedNetworkTime (..)
     , defaultConfig
     , koiosProviderVia
     ) where
@@ -45,7 +46,12 @@ import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
 import Lockness.Koios.Address (renderAddress)
-import Lockness.Koios.Config (Config (..), configFault, defaultConfig)
+import Lockness.Koios.Config
+    ( Config (..)
+    , PinnedNetworkTime (..)
+    , configFault
+    , defaultConfig
+    )
 import Lockness.Koios.Parameters (decodeProtocolParameters)
 import Lockness.Koios.Read
 import Lockness.Koios.Time (genesisFault)
@@ -160,8 +166,8 @@ exchange transport config session =
                     maybe
                         (pure ())
                         (throwE . Unavailable)
-                        (genesisFault (configNetwork config) pinned genesis)
-                    pure (OperationAnswer session pinned Nothing)
+                        (genesisFault (pinnedNetwork pinned) (pinnedTime pinned) genesis)
+                    pure (OperationAnswer session (pinnedTime pinned) Nothing)
         , exchangeServedNetwork = \_ ->
             answering AnswerServedNetwork $ do
                 magic <-

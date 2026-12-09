@@ -58,7 +58,7 @@ pinFault NetworkTime{systemEras = first :| rest} =
                 millis = toInteger (boundTime end) - toInteger (boundTime (eraStart era))
                 epochs = toInteger (boundEpoch end) - toInteger (boundEpoch (eraStart era))
                 size = toInteger (eraEpochSize era)
-            in  if slots <= 0
+            in  if slots < 0
                     then Just "an era ends before it starts"
                     else
                         if millis /= slots * toInteger (eraSlotLength era)
