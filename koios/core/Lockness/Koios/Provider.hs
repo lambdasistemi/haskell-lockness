@@ -48,6 +48,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
+import Data.Word (Word64)
 import Lockness.Koios.Address (renderAddress)
 import Lockness.Koios.Cbor
     ( Outputs (..)
@@ -348,7 +349,7 @@ outputEntries transport config inputs = do
                 pure
                 (Map.lookup txid rows)
         Outputs regular returned <- liftEither (bodyOutputs (partBody parts))
-        case liveOutput parts regular returned (fromIntegral index) of
+        case liveOutput parts regular returned index of
             Just bytes ->
                 pure OutputEntry{entryInput = input, entryOutput = Output bytes}
             Nothing ->
@@ -389,11 +390,22 @@ creates only its collateral return, at the index that follows the regular
 outputs.
 -}
 liveOutput
-    :: Parts -> [ByteString] -> Maybe ByteString -> Int -> Maybe ByteString
+    :: Parts
+    -> [ByteString]
+    -> Maybe ByteString
+    -> Word64
+    -> Maybe ByteString
 liveOutput parts regular returned index
-    | partValid parts = listToMaybe (drop index regular)
-    | index == length regular = returned
+    | partValid parts = atIndex regular
+    | toInteger index == toInteger (length regular) = returned
     | otherwise = Nothing
+  where
+    -- compared as integers: an index past the machine integer is past the
+    -- outputs, never another output
+    atIndex outputs
+        | toInteger index >= toInteger (length outputs) = Nothing
+        | otherwise =
+            listToMaybe (drop (fromInteger (toInteger index)) outputs)
 
 -- ---------------------------------------------------------------------
 -- Transactions and inclusion

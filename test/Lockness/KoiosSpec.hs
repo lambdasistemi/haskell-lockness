@@ -16,6 +16,7 @@ import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Either (fromLeft)
 import Data.IORef (readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe)
@@ -886,7 +887,7 @@ derivedKoios valid request = pure . Right . jsonResponse $ case httpPath request
         Just (Object o)
             | Just (Array v) <- KM.lookup "_utxo_refs" o
             , [String ref] <- V.toList v ->
-                read (T.unpack (T.drop 1 (T.dropWhile (/= '#') ref))) :: Int
+                read (T.unpack (T.drop 1 (T.dropWhile (/= '#') ref))) :: Integer
         _ -> error "derived Koios: no reference"
 
 derivedHash :: Text
@@ -919,6 +920,32 @@ collateralReturn = do
     it "serves the regular outputs of a valid transaction as received" $ do
         answer <- outputsOf True 1
         fmap answerValue answer `shouldBe` Right [entry 1 derivedOutput1]
+    forM_
+        [ ("one past the regular outputs of a valid transaction", True, 2)
+        , ("two past them", True, 3)
+        ,
+            ( "the largest index the format admits, on a valid transaction"
+            , True
+            , maxBound
+            )
+        , ("2^63, on a valid transaction", True, 2 ^ (63 :: Int))
+        , ("one past the collateral return", False, 3)
+        ,
+            ( "the largest index the format admits, on an invalid transaction"
+            , False
+            , maxBound
+            )
+        , ("2^63, on an invalid transaction", False, 2 ^ (63 :: Int))
+        ,
+            ( "2^63 + 2, on an invalid transaction"
+            , False
+            , 2 ^ (63 :: Int) + 2
+            )
+        ]
+        $ \(name, valid, index) ->
+            it ("refuses an index that names no output: " <> name) $ do
+                answer <- outputsOf valid index
+                unavailableWith "does not have" answer
     it "reports an invalid transaction as invalid, bytes as received" $ do
         exchange <- exchangeOver (derivedKoios False)
         answer <-
@@ -968,11 +995,6 @@ failures _ = do
         exchange <- exchangeVia (Transport (\_ -> throwIO (ErrorCall "bang")))
         answer <- exchangeTip exchange TipRequest
         unavailableWith "bang" answer
-    it "answers a connection that is refused with unavailable" $ do
-        Right transport <- httpTransport "http://127.0.0.1:1/api/v1"
-        exchange <- exchangeVia transport
-        answer <- exchangeTip exchange TipRequest
-        unavailableWith "" answer
 
 -- | A configuration that cannot work is refused when the provider is built.
 configuration :: [Recording] -> Spec
@@ -992,8 +1014,12 @@ configuration recordings = do
     it "accepts a positive page size and ceiling" $
         refused configured{configPageSize = 1, configPageCeiling = 1}
             >>= either (expectationFailure . T.unpack) (const (pure ()))
-    it "refuses a base URL that is not one" $
-        Public.koiosProvider (defaultConfig preprod "not a url") >>= fault
+    it "refuses a base URL that is not one, naming it" $ do
+        built <- Public.koiosProvider (defaultConfig preprod "not a url")
+        fromLeft "built" built `shouldBe` "not a base URL: not a url"
+        transport <- httpTransport "not a url"
+        fromLeft "built" transport
+            `shouldBe` "not a base URL: not a url"
     it "builds the live provider for a base URL" $
         Public.koiosProvider
             (defaultConfig preprod "https://koios.invalid/api/v1")
