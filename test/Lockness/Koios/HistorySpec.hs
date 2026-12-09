@@ -22,6 +22,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
@@ -140,13 +141,14 @@ spec recordings = describe "history" $ do
                         historyOf exchange assetBb41 Nothing (Just (joinedHeight - 1))
                     fmap answerValue answer `shouldBe` Right []
     describe "an answer that is not complete or not true" $ do
-        let refused (name, edit) = it ("is not answered: " <> name) $ do
+        let refused (name, part, edit) = it ("is not answered: " <> name) $ do
                 exchange <- exchangeOver (sameBlock recordings edit)
                 answer <- historyOf exchange assetBb41 Nothing Nothing
-                unavailableWith "" answer
+                unavailableWith part answer
         forM_
             [
                 ( "a transaction of the block listed at another height"
+                , "disagree on the height"
                 , setRow
                     "03933597c0fd71f289af95320a0215e2594e12fc56223c1fde386749d39b8ecf"
                     "block_height"
@@ -154,6 +156,7 @@ spec recordings = describe "history" $ do
                 )
             ,
                 ( "two transactions of one block with different blocks"
+                , "different blocks"
                 , setRow
                     "03933597c0fd71f289af95320a0215e2594e12fc56223c1fde386749d39b8ecf"
                     "block_hash"
@@ -161,32 +164,34 @@ spec recordings = describe "history" $ do
                 )
             ,
                 ( "two transactions of one block at different slots"
+                , "different blocks"
                 , setRow
                     "03933597c0fd71f289af95320a0215e2594e12fc56223c1fde386749d39b8ecf"
                     "absolute_slot"
                     (Number 1)
                 )
             ,
-                ( "a transaction served as another"
+                ( "a transaction served with the body of another"
+                , "Koios returned for transaction"
                 , setRow
                     "03933597c0fd71f289af95320a0215e2594e12fc56223c1fde386749d39b8ecf"
-                    "tx_hash"
-                    ( String
-                        "6222eea4cbfc7b7a4882d13caba5d12a1963c32b08a2220b81526882ab1f1920"
-                    )
+                    "cbor"
+                    (String (foreignCbor recordings))
                 )
             ]
             refused
         it "a creator Koios does not know" $ do
-            let withoutCreator request
-                    | request
-                        == cborRequest
-                            ["00541f9cbbef3cb8ad660f70d378d425d4497e4bf626af2b1bf64cb738162683"] =
-                        pure (Right (jsonResponse "[]"))
-                    | otherwise = sameBlock recordings id request
+            let withoutCreator request =
+                    fmap
+                        ( fmap
+                            ( dropRow
+                                "00541f9cbbef3cb8ad660f70d378d425d4497e4bf626af2b1bf64cb738162683"
+                            )
+                        )
+                        (sameBlock recordings id request)
             exchange <- exchangeOver withoutCreator
             answer <- historyOf exchange assetBb41 Nothing Nothing
-            unavailableWith "" answer
+            unavailableWith "no creating transaction" answer
         it "a second page that failed, never a shorter list" $ do
             let failing request
                     | httpPath request == "/asset_txs"
@@ -195,12 +200,19 @@ spec recordings = describe "history" $ do
                     | otherwise = sameBlock recordings id request
             exchange <- exchangeOverWith configured{configPageSize = 1} failing
             answer <- historyOf exchange assetBb41 Nothing Nothing
-            unavailableWith "" answer
+            unavailableWith "second page failed" answer
         it "a listing that goes down in height" $ do
+            let descending =
+                    reverse
+                        ( zipWith
+                            (setField "block_height" . Number . fromIntegral)
+                            [joinedHeight, joinedHeight + 1]
+                            (joinedRows joinedHeight)
+                        )
             exchange <-
-                exchangeOver (listing recordings (reverse (joinedRows joinedHeight)))
+                exchangeOver (listing recordings descending)
             answer <- historyOf exchange assetBb41 Nothing Nothing
-            unavailableWith "" answer
+            unavailableWith "out of order" answer
         it "a listing that names a transaction twice" $ do
             exchange <-
                 exchangeOver
@@ -209,7 +221,7 @@ spec recordings = describe "history" $ do
                         (joinedRows joinedHeight <> take 1 (joinedRows joinedHeight))
                     )
             answer <- historyOf exchange assetBb41 Nothing Nothing
-            unavailableWith "" answer
+            unavailableWith "twice" answer
 
 -- ---------------------------------------------------------------------
 -- The expected blocks
@@ -428,3 +440,25 @@ listing recordings rows request
                 <> T.pack (show (offset + length page - 1))
                 <> "/"
                 <> T.pack (show (length rows))
+
+-- | A response without the rows of one transaction.
+dropRow :: Text -> HttpResponse -> HttpResponse
+dropRow txid response = case Aeson.decodeStrict' (httpResponseBody response) of
+    Just (Array rows) ->
+        response
+            { httpResponseBody =
+                LBS.toStrict
+                    (Aeson.encode (Array (V.filter ((/= txid) . textField "tx_hash") rows)))
+            }
+    _ -> response
+
+{- | The CBOR of a recorded transaction that is neither of the two: served
+as the body of a transaction of the block, it must not be accepted.
+-}
+foreignCbor :: [Recording] -> Text
+foreignCbor recordings =
+    fromMaybe
+        (error "no recorded transaction")
+        (recordedTransaction recordings txIdC8c5Text)
+  where
+    txIdC8c5Text = "c8c5be03023b828cffd1dc623b345c3ef061f73b0d7ddb1b8b4d924d2a1c57a3"

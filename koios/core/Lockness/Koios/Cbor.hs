@@ -15,16 +15,20 @@ module Lockness.Koios.Cbor
     , splitTransaction
     , Outputs (..)
     , bodyOutputs
+    , bodyReferences
     ) where
 
 import Codec.CBOR.Decoding
     ( Decoder
     , TokenType (..)
     , decodeBreakOr
+    , decodeBytes
     , decodeListLenOf
     , decodeListLenOrIndef
     , decodeMapLenOrIndef
+    , decodeTag
     , decodeWord
+    , decodeWord64
     , peekByteOffset
     , peekTokenType
     )
@@ -36,6 +40,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Word (Word64)
 
 -- | A byte range of the input: start and end offsets.
 type Span = (Int, Int)
@@ -146,3 +151,38 @@ bodyOutputs body = do
             Just 1 -> (\spans -> [Regular spans]) <$> members
             Just 16 -> (\span' -> [CollateralReturn span']) <$> item
             _ -> [] <$ void decodeTerm
+
+{- | The output references a transaction body lists under a key: 0 for its
+inputs, 13 for its collateral inputs, 18 for its reference inputs. Each is a
+transaction id and an index, in the order the body lists them; a set may be
+wrapped in a tag. A body without the key lists none.
+-}
+bodyReferences
+    :: Int -> ByteString -> Either Text [(ByteString, Word64)]
+bodyReferences key body = do
+    found <- run entries body
+    case found of
+        [] -> Right []
+        [refs] -> Right refs
+        _ -> Left "the body lists the same references twice"
+  where
+    entries = do
+        n <- decodeMapLenOrIndef
+        concat <$> maybe (untilBreak entry) (`replicateM` entry) n
+    entry = do
+        k <-
+            peekTokenType >>= \case
+                TypeUInt -> Just <$> decodeWord
+                _ -> Nothing <$ void decodeTerm
+        if k == Just (fromIntegral key)
+            then (: []) <$> references
+            else [] <$ void decodeTerm
+    references = do
+        peekTokenType >>= \case
+            TypeTag -> void decodeTag
+            _ -> pure ()
+        n <- decodeListLenOrIndef
+        maybe (untilBreak reference) (`replicateM` reference) n
+    reference = do
+        decodeListLenOf 2
+        (,) <$> decodeBytes <*> decodeWord64

@@ -55,27 +55,28 @@ defaultConfig network url =
 
 -- | Why a configuration is refused.
 configFault :: Config -> Maybe Text
-configFault Config
-                { configNetwork
-                , configPageSize
-                , configPageCeiling
-                , configNetworkTime
-                }
-    | configPageSize <= 0 = Just "the page size must be positive"
-    | configPageCeiling <= 0 = Just "the page ceiling must be positive"
-    | Just pinned <- configNetworkTime
-    , pinnedNetwork pinned /= configNetwork =
-        Just
-            ( "the pinned era history is of the network "
-                <> showNetwork (pinnedNetwork pinned)
-                <> ", not of the network "
-                <> showNetwork configNetwork
-                <> " the provider serves"
-            )
-    | Just pinned <- configNetworkTime
-    , Just fault <- pinFault (pinnedTime pinned) =
-        Just ("the pinned era history is not one: " <> fault)
-    | otherwise = Nothing
+configFault
+    Config
+        { configNetwork
+        , configPageSize
+        , configPageCeiling
+        , configNetworkTime
+        }
+        | configPageSize <= 0 = Just "the page size must be positive"
+        | configPageCeiling <= 0 = Just "the page ceiling must be positive"
+        | Just pinned <- configNetworkTime
+        , pinnedNetwork pinned /= configNetwork =
+            Just
+                ( "the pinned era history is of the network "
+                    <> showNetwork (pinnedNetwork pinned)
+                    <> ", not of the network "
+                    <> showNetwork configNetwork
+                    <> " the provider serves"
+                )
+        | Just pinned <- configNetworkTime
+        , Just fault <- pinFault (pinnedTime pinned) =
+            Just ("the pinned era history is not one: " <> fault)
+        | otherwise = Nothing
 
 showNetwork :: Network -> Text
 showNetwork (Network magic) = T.pack (show magic)
