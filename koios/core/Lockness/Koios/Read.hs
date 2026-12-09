@@ -54,8 +54,10 @@ import Lockness.Seam.Objects
 
 -- | Why a read stopped.
 data Failure
-    = Unavailable Text
-    | NotCovered OperationName
+    = -- | The read cannot be answered now, for the given reason.
+      Unavailable Text
+    | -- | The provider does not cover the operation.
+      NotCovered OperationName
 
 -- | A read: its value, or why it stopped.
 type Step = ExceptT Failure IO

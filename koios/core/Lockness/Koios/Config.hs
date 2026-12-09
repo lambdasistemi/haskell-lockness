@@ -19,31 +19,35 @@ import Lockness.Koios.Time (pinFault)
 import Lockness.Seam.Objects (Network (..), NetworkTime)
 
 -- | Where the service is, which network it serves and how it is paged.
-data Config = Config
-    { configNetwork :: Network
+data Config
+    = -- | The constructor of the config type.
+      Config
+      { configNetwork :: Network
     -- ^ the network the service serves
-    , configBaseUrl :: Text
+      , configBaseUrl :: Text
     -- ^ the base URL of the service
-    , configPageSize :: Int
+      , configPageSize :: Int
     -- ^ rows asked for per page
-    , configPageCeiling :: Int
+      , configPageCeiling :: Int
     -- ^ most pages one query reads
-    , configNetworkTime :: Maybe PinnedNetworkTime
+      , configNetworkTime :: Maybe PinnedNetworkTime
     {- ^ the pinned system start and era summaries that @network-time@ is
     answered from; without it that operation is not covered
     -}
-    }
+      }
     deriving stock (Eq, Show)
 
 {- | A system start and era summaries pinned to the network they were taken
 from. A pin of another network than the one the provider serves is refused.
 -}
-data PinnedNetworkTime = PinnedNetworkTime
-    { pinnedNetwork :: Network
+data PinnedNetworkTime
+    = -- | The constructor of the pinned network time type.
+      PinnedNetworkTime
+      { pinnedNetwork :: Network
     -- ^ the network the era history was taken from
-    , pinnedTime :: NetworkTime
+      , pinnedTime :: NetworkTime
     -- ^ the system start and the era summaries
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | Pages of 1000 rows, Koios's maximum, and at most 100 pages.

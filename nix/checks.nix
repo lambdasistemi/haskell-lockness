@@ -84,9 +84,10 @@ let
           echo "undocumented exports: see the lists above"
           exit 1
         fi
-        # Haddock's coverage does not count record selectors. Its hoogle
-        # listing shows the documentation of each export above it, so a
-        # selector line that no comment line precedes is undocumented.
+        # Haddock's coverage does not count record selectors or constructors.
+        # Its hoogle listing shows the documentation of each export above it,
+        # so a selector or constructor line that no comment line precedes is
+        # undocumented.
         listing=$(find "$work/html" -name '*.txt')
         if [ -z "$listing" ]; then
           echo "haddock wrote no hoogle listing"
@@ -94,11 +95,11 @@ let
         fi
         undocumented=$(awk '
           /^module / { module = $2 }
-          /^\[[A-Za-z0-9_'"'"']+\] ::/ && previous !~ /^--/ { print module ": " $1 }
+          /^(\[[A-Za-z0-9_'"'"']+\]|[A-Z][A-Za-z0-9_'"'"']*) ::/ && previous !~ /^--/ { print module ": " $1 }
           { previous = $0 }
         ' "$listing")
         if [ -n "$undocumented" ]; then
-          echo "undocumented record selectors:"
+          echo "undocumented record selectors or constructors:"
           echo "$undocumented"
           exit 1
         fi

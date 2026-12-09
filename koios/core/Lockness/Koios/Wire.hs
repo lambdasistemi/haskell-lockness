@@ -222,14 +222,16 @@ rows decoder = \case
     _ -> Left "not a list"
 
 -- | An output of a listing: its transaction and index, and whether it is spent.
-data UtxoRow = UtxoRow
-    { utxoTx :: ByteString
+data UtxoRow
+    = -- | The constructor of the utxo row type.
+      UtxoRow
+      { utxoTx :: ByteString
     -- ^ the transaction that created the output
-    , utxoIndex :: Word64
+      , utxoIndex :: Word64
     -- ^ the position of the output
-    , utxoSpent :: Bool
+      , utxoSpent :: Bool
     -- ^ whether the output is spent
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of an output listing.
@@ -251,16 +253,18 @@ decodeAssetNames =
         )
 
 -- | The tip row.
-data TipRow = TipRow
-    { tipRowHash :: ByteString
+data TipRow
+    = -- | The constructor of the tip row type.
+      TipRow
+      { tipRowHash :: ByteString
     -- ^ the block hash
-    , tipRowSlot :: Word64
+      , tipRowSlot :: Word64
     -- ^ the absolute slot
-    , tipRowHeight :: Word64
+      , tipRowHeight :: Word64
     -- ^ the block height
-    , tipRowTime :: Word64
+      , tipRowTime :: Word64
     -- ^ the block time, in seconds
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The first row of a tip answer.
@@ -288,18 +292,20 @@ decodeNetworkMagic body = do
         _ -> Left "Koios states no network magic"
 
 -- | A transaction as the service holds it: where, and its CBOR.
-data CborRow = CborRow
-    { cborTx :: ByteString
+data CborRow
+    = -- | The constructor of the cbor row type.
+      CborRow
+      { cborTx :: ByteString
     -- ^ the transaction id
-    , cborBlock :: ByteString
+      , cborBlock :: ByteString
     -- ^ the block hash
-    , cborSlot :: Word64
+      , cborSlot :: Word64
     -- ^ the absolute slot of the block
-    , cborHeight :: Maybe Word64
+      , cborHeight :: Maybe Word64
     -- ^ the height of the block, when stated
-    , cborBytes :: ByteString
+      , cborBytes :: ByteString
     -- ^ the CBOR of the transaction
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of a @tx_cbor@ answer.
@@ -313,12 +319,14 @@ decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
         <*> (o .: "cbor" >>= fromHex)
 
 -- | Confirmations of a transaction; none when it is not on the chain.
-data StatusRow = StatusRow
-    { statusTx :: ByteString
+data StatusRow
+    = -- | The constructor of the status row type.
+      StatusRow
+      { statusTx :: ByteString
     -- ^ the transaction id
-    , statusConfirmations :: Maybe Word64
+      , statusConfirmations :: Maybe Word64
     -- ^ the confirmations, when the transaction is on the chain
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of a @tx_status@ answer.
@@ -329,12 +337,14 @@ decodeStatusRows = rows $ withObject "tx_status" $ \o ->
         <*> o .:? "num_confirmations"
 
 -- | An account as the service holds it: its address and registration.
-data AccountRow = AccountRow
-    { accountAddress :: Text
+data AccountRow
+    = -- | The constructor of the account row type.
+      AccountRow
+      { accountAddress :: Text
     -- ^ the stake address
-    , accountStatus :: Text
+      , accountStatus :: Text
     -- ^ the registration status as Koios states it
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of an @account_info@ answer; none for an unknown address.
@@ -345,16 +355,18 @@ decodeAccountRows = rows $ withObject "account_info" $ \o ->
 {- | An asset as the service holds it: its identity, its latest minting
 transaction and its current supply.
 -}
-data AssetRow = AssetRow
-    { assetRowPolicy :: ByteString
+data AssetRow
+    = -- | The constructor of the asset row type.
+      AssetRow
+      { assetRowPolicy :: ByteString
     -- ^ the policy of the asset
-    , assetRowName :: ByteString
+      , assetRowName :: ByteString
     -- ^ the name of the asset
-    , assetMintingTx :: ByteString
+      , assetMintingTx :: ByteString
     -- ^ the latest minting transaction
-    , assetSupply :: Integer
+      , assetSupply :: Integer
     -- ^ the current supply
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of an @asset_info@ answer; none for an unknown asset.
@@ -372,12 +384,14 @@ decodeAssetRows = rows $ withObject "asset_info" $ \o ->
         _ -> fail "the supply is not a whole number"
 
 -- | A transaction as @tx_info@ lists it: its id and the outputs it spends.
-data TxInfoRow = TxInfoRow
-    { infoTx :: ByteString
+data TxInfoRow
+    = -- | The constructor of the tx info row type.
+      TxInfoRow
+      { infoTx :: ByteString
     -- ^ the transaction id
-    , infoInputs :: [(ByteString, Word64)]
+      , infoInputs :: [(ByteString, Word64)]
     -- ^ the references of the outputs it spends
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of a @tx_info@ answer.
@@ -391,12 +405,14 @@ decodeTxInfoRows = rows $ withObject "tx_info" $ \o ->
         (,) <$> (i .: "tx_hash" >>= fromHex) <*> i .: "tx_index"
 
 -- | A transaction of an asset's listing and the height of its block.
-data AssetTxRow = AssetTxRow
-    { assetTxId :: ByteString
+data AssetTxRow
+    = -- | The constructor of the asset tx row type.
+      AssetTxRow
+      { assetTxId :: ByteString
     -- ^ the transaction id
-    , assetTxHeight :: Word64
+      , assetTxHeight :: Word64
     -- ^ the height of its block
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The rows of an @asset_txs@ listing.

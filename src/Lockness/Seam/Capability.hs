@@ -95,13 +95,15 @@ import Lockness.Seam.Objects
 the order of 'EvidenceKind'.
 -}
 data Kinds
-    = Kinds Bool Bool Bool Bool Bool Bool
+    = -- | A set of evidence kinds, as a type.
+      Kinds Bool Bool Bool Bool Bool Bool
 
 {- | A capability profile: whether sessions are bound to a point, and the
 evidence kinds served. A profile that does not bind points serves none.
 -}
 data Profile
-    = Profile Bool Kinds
+    = -- | A profile of a provider, as a type: whether it binds points and the evidence kinds it serves.
+      Profile Bool Kinds
 
 -- | No evidence kind.
 type NoKinds = 'Kinds 'False 'False 'False 'False 'False 'False
@@ -273,7 +275,8 @@ declare profile kind payload = case profile of
 point) and evidence kinds.
 -}
 data Requirement
-    = Requirement Bool Kinds
+    = -- | A requirement on a provider, as a type.
+      Requirement Bool Kinds
 
 -- | The value of a requirement.
 data SRequirement (r :: Requirement) where

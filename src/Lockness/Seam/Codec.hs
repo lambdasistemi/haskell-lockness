@@ -139,7 +139,9 @@ import Lockness.Seam.Objects
 -- Errors, codecs and received objects
 
 -- | Why a byte string is not an object of the format.
-newtype DecodeError = DecodeError Text
+newtype DecodeError
+    = -- | The constructor of the decode error type.
+      DecodeError Text
     deriving stock (Eq, Show)
 
 -- | An object with the bytes it was decoded from.
@@ -1361,7 +1363,10 @@ refusalCodec = union "refusal" enc table
 -- Objects by rule name
 
 -- | A decoded object of any rule.
-data AnyObject = forall a. AnyObject (Codec a) (Received a)
+data AnyObject
+    = -- | A decoded object with the codec that decoded it.
+      forall a.
+        AnyObject (Codec a) (Received a)
 
 type RuleDecoder = ByteString -> Either DecodeError AnyObject
 

@@ -47,16 +47,18 @@ import Data.Word (Word64)
 type Span = (Int, Int)
 
 -- | The parts of a transaction, as bytes of its CBOR.
-data Parts = Parts
-    { partBody :: ByteString
+data Parts
+    = -- | The constructor of the parts type.
+      Parts
+      { partBody :: ByteString
     -- ^ the transaction body
-    , partWitnesses :: ByteString
+      , partWitnesses :: ByteString
     -- ^ the witness set
-    , partValid :: Bool
+      , partValid :: Bool
     -- ^ the validity flag
-    , partAuxiliary :: Maybe ByteString
+      , partAuxiliary :: Maybe ByteString
     -- ^ absent when the CBOR holds null
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | The range of the next item, which is read and left behind.
@@ -116,12 +118,14 @@ splitTransaction bytes = do
         _ -> Left "not a transaction"
 
 -- | The outputs a transaction body holds, as bytes of its CBOR.
-data Outputs = Outputs
-    { outputsRegular :: [ByteString]
+data Outputs
+    = -- | The constructor of the outputs type.
+      Outputs
+      { outputsRegular :: [ByteString]
     -- ^ the outputs of the body, in order (key 1)
-    , outputsCollateralReturn :: Maybe ByteString
+      , outputsCollateralReturn :: Maybe ByteString
     -- ^ the collateral return, when the body has one (key 16)
-    }
+      }
     deriving stock (Eq, Show)
 
 -- | What one entry of a body's map names.
