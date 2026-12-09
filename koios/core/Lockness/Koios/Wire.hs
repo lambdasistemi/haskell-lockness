@@ -13,6 +13,7 @@ network magic, confirmations, the block of a transaction).
 module Lockness.Koios.Wire
     ( -- * Requests
       tipRequest
+    , cliProtocolParamsRequest
     , genesisRequest
     , addressUtxosRequest
     , assetUtxosRequest
@@ -86,6 +87,10 @@ outputOrder = "tx_hash.asc,tx_index.asc"
 -- | The chain tip.
 tipRequest :: HttpRequest
 tipRequest = get "/tip" []
+
+-- | The protocol parameters in force, in the node's own JSON form.
+cliProtocolParamsRequest :: HttpRequest
+cliProtocolParamsRequest = get "/cli_protocol_params" []
 
 -- | The genesis of the network the service indexes.
 genesisRequest :: HttpRequest

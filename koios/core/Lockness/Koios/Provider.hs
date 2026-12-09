@@ -57,6 +57,7 @@ import Lockness.Koios.Cbor
     , splitTransaction
     )
 import Lockness.Koios.Client (paged, single)
+import Lockness.Koios.Parameters (decodeProtocolParameters)
 import Lockness.Koios.Transport (HttpRequest, Transport)
 import Lockness.Koios.Wire
 import Lockness.Seam.Codec
@@ -181,7 +182,11 @@ exchange transport config session =
                 entries <- outputEntries transport config inputs
                 pure (OperationAnswer session entries Nothing)
         , exchangeProtocolParameters = \_ ->
-            notCovered OperationProtocolParameters
+            answering AnswerProtocolParameters $ do
+                parameters <-
+                    single' transport cliProtocolParamsRequest
+                        >>= liftEither . decodeProtocolParameters
+                pure (OperationAnswer session parameters Nothing)
         , exchangeTip = \_ ->
             answering AnswerTip $ do
                 row <- single' transport tipRequest >>= liftEither . decodeTip
