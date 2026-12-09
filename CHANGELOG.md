@@ -2,11 +2,18 @@
 
 ## Unreleased
 
-- Koios backend, first half: a provider that reads outputs (every query of the
-  format), transactions, tip, served network and inclusion from Koios in
-  process and answers with the Lockness objects, output and transaction bytes
-  cut from the creating transaction as received. It declares layer zero.
+- Koios backend: a provider that reads every operation of the format from
+  Koios in process and answers with the Lockness objects, output and
+  transaction bytes cut from the creating transaction as received. It declares
+  layer zero. Outputs (every query of the format), transactions, tip, served
+  network and inclusion; protocol parameters checked against the ledger's
+  bounds; the network time from a pinned era history that is checked against
+  Koios's genesis; script registration; mint records; history as complete
+  blocks in creator-before-spender order; and the first link of a lineage.
   Recorded Koios answers with the expected objects are part of the tests.
+- Documentation check: every export of the library, its Koios sublibrary and
+  the private implementation, record selectors and constructors included, has
+  Haddock, enforced by a new hosted job (`nix run .#haddock`).
 - Typed interface: the capability profile a provider declares becomes a type,
   a session is typed by it, and code that requires a snapshot or evidence says
   so in its type; opening refuses, naming every missing capability, before any

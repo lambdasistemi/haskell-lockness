@@ -8,11 +8,11 @@ A 'Provider' that reads the chain from a Koios service and answers with
 exactly the Lockness objects. It declares layer zero: a session is never
 bound to a point, no answer carries a witness, and no lineage is walked.
 
-This release serves @outputs@ (every query of the format), @transactions@,
-@tip@, @served-network@ and @inclusion@; every other operation answers the
-@not-covered@ refusal. Koios cannot serve a consistent snapshot, so separate
-reads of one session may see different tips. A Byron address query is
-answered @not-covered@.
+Every operation of the format is served. A request Koios cannot cover is
+answered @not-covered@ by name: a Byron address query, a transaction or a
+creating transaction Koios does not return, and the network time when the
+configuration pins no era history. Koios cannot serve a consistent snapshot,
+so separate reads of one session may see different tips.
 
 The module exports the constructor and its configuration and nothing else:
 the transport that carries a request to Koios, which the tests replace
