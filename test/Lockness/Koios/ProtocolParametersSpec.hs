@@ -65,6 +65,7 @@ spec recordings = describe "protocol parameters" $ do
                 answer <-
                     exchangeProtocolParameters exchange ProtocolParametersRequest
                 unavailableWith "" answer
+    edgeSpec recordings
     it "does not answer a body that is not an object" $ do
         exchange <- exchangeOver (editing recordings (const (Array V.empty)))
         answer <-
@@ -415,3 +416,64 @@ parametersOf v =
             | Number n <- V.toList xs
             ]
         _ -> error ("no costs " <> show name)
+
+-- ---------------------------------------------------------------------
+-- Ratios at the edge of their bounds
+
+{- | A decimal is converted exactly and refused only when its reduced ratio
+does not fit the field: never by the length of the decimal.
+-}
+ratioEdges :: [(String, Value, Either () Ratio)]
+ratioEdges =
+    [
+        ( "one over 2^41"
+        , decimal (1 % 2 ^ (41 :: Int))
+        , Right (Ratio 1 (2 ^ (41 :: Int)))
+        )
+    ,
+        ( "one over 2^63, a long exact binary fraction"
+        , decimal (1 % 2 ^ (63 :: Int))
+        , Right (Ratio 1 (2 ^ (63 :: Int)))
+        )
+    ,
+        ( "one over 2^64, just past the largest denominator"
+        , decimal (1 % 2 ^ (64 :: Int))
+        , Left ()
+        )
+    ,
+        ( "one over 5^27, a long exact decimal fraction"
+        , decimal (1 % 5 ^ (27 :: Int))
+        , Right (Ratio 1 (5 ^ (27 :: Int)))
+        )
+    ,
+        ( "2^64 - 1 over one, the largest numerator"
+        , int (2 ^ (64 :: Int) - 1)
+        , Right (Ratio (2 ^ (64 :: Int) - 1) 1)
+        )
+    ,
+        ( "2^64 over one, just past the largest numerator"
+        , int (2 ^ (64 :: Int))
+        , Left ()
+        )
+    ]
+  where
+    decimal :: Rational -> Value
+    decimal = Number . fromRational
+
+edgeSpec :: [Recording] -> Spec
+edgeSpec recordings = describe "an execution price at the edge of its bound" $
+    forM_ ratioEdges $ \(name, value, expected) ->
+        it name $ do
+            exchange <-
+                exchangeOver
+                    ( editing
+                        recordings
+                        (setAt ["executionUnitPrices", "priceMemory"] value)
+                    )
+            answer <-
+                exchangeProtocolParameters exchange ProtocolParametersRequest
+            case expected of
+                Right ratio ->
+                    fmap (priceMem . ppExecutionPrices . answerValue) answer
+                        `shouldBe` Right ratio
+                Left () -> unavailableWith "priceMemory" answer

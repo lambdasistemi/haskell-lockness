@@ -140,8 +140,8 @@ decodeProtocolParameters root = case root of
     nonNegative = ratio
     ratio path = do
         n <- at root path >>= number path
-        if base10Exponent n > 40 || base10Exponent n < -40
-            then refuse path "has an exponent out of range"
+        if abs (base10Exponent n) > decimalPlaceLimit
+            then refuse path "has more decimal places than are read"
             else
                 let r = toRational n
                 in  if r < 0
@@ -155,6 +155,12 @@ decodeProtocolParameters root = case root of
                                             (fromInteger (numerator r))
                                             (fromInteger (denominator r))
                                         )
+
+{- | Only a guard on the work of reading one number: a ratio is refused by
+its bounds, never by the length of its decimal.
+-}
+decimalPlaceLimit :: Int
+decimalPlaceLimit = 100000
 
 maxWord64, maxInt64, minInt64 :: Integer
 maxWord64 = toInteger (maxBound :: Word64)
