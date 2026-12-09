@@ -5,9 +5,12 @@ Copyright   : (c) lambdasistemi, 2026
 License     : Apache-2.0
 
 A 'Transport' over HTTP(S) at a base URL, such as
-@https://preprod.koios.rest/api/v1@. One attempt, with a timeout; a
-failure to connect, a timeout or a cut-off body is the reason there is no
-answer. A request that carries a @limit@ (a page of a listing) asks for the
+@https://preprod.koios.rest/api/v1@. Each request is issued once, with a
+timeout, and is not retried by this module. The HTTP client underneath may
+resend it once on a fresh connection when a pooled connection is closed
+after the request was sent and before any response; every read is an
+idempotent query. A failure to connect, a timeout or a cut-off body is the
+reason there is no answer. A request that carries a @limit@ (a page of a listing) asks for the
 exact row total with @Prefer: count=exact@.
 -}
 module Lockness.Koios.Http

@@ -65,7 +65,7 @@ The public sublibrary `koios` (`haskell-lockness:koios`) has one module, `Lockne
 - Checked before served. A transaction is used only if the blake2b-256 hash of its body is the id it was asked for under; a transaction that is not valid (its validity flag is false) creates only its collateral return, served at the index after its regular outputs; every answer is encoded and decoded through the codec of the format before it is returned, so a value the format does not admit is `unavailable`; every failure of the transport or of decoding, an exception included, is `unavailable` with its reason.
 - The constructor refuses a configuration that cannot work (a page size or ceiling that is not positive, a base URL that is not one) with its reason.
 - No snapshot. Koios cannot serve a consistent snapshot: separate reads of one session may see different tips, and the pages of one listing are read one after another.
-- One attempt per request, with a 20 second timeout and no retry; the exact row total is asked for on paged calls.
+- The backend issues each request once, with a 20 second timeout, and does not retry. The HTTP client underneath may resend a request once on a fresh connection when a pooled connection is closed after the request was sent and before any response; every read is an idempotent query, so a resend is harmless. The exact row total is asked for on paged calls.
 
 The tests never reach Koios. A transport that serves recordings of the preprod service (`test/fixtures/koios/preprod`, with the Lockness object each query must produce) replaces the HTTP one. Limit: when `koios-lockness` exists, these pairs move to a place both repositories read.
 
