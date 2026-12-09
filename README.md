@@ -86,10 +86,10 @@ nix develop            # shell with cabal, fourmolu, hlint, cabal-fmt, just
 just build             # cabal build all -O0
 just unit              # unit tests; narrow with: just unit "pattern"
 just format            # fourmolu, cabal-fmt, nixfmt
-just ci                # the five commands the CI jobs run
+just ci                # the six commands the CI jobs run
 ```
 
-CI runs `nix flake check`, `nix run .#unit-tests`, `nix run .#lint`, `nix run .#cabal-check` and `nix develop -c cabal build all -O0`.
+CI runs `nix flake check`, `nix run .#unit-tests`, `nix run .#lint`, `nix run .#cabal-check`, `nix run .#haddock` (every export of the library and its Koios sublibrary has Haddock) and `nix develop -c cabal build all -O0`.
 
 ## License
 
