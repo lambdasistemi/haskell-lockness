@@ -23,6 +23,9 @@ module Lockness.Koios.Wire
     , txCborRequest
     , txStatusRequest
     , outputOrder
+    , accountInfoRequest
+    , assetInfoRequest
+    , txInfoRequest
 
       -- * Rows
     , UtxoRow (..)
@@ -35,6 +38,12 @@ module Lockness.Koios.Wire
     , decodeCborRows
     , StatusRow (..)
     , decodeStatusRows
+    , AccountRow (..)
+    , decodeAccountRows
+    , AssetRow (..)
+    , decodeAssetRows
+    , TxInfoRow (..)
+    , decodeTxInfoRows
     ) where
 
 import Data.Aeson
@@ -49,6 +58,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base16 qualified as Base16
 import Data.Maybe (fromMaybe)
+import Data.Scientific (base10Exponent, isInteger)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -149,6 +159,32 @@ txCborRequest ids =
 txStatusRequest :: [ByteString] -> HttpRequest
 txStatusRequest ids =
     post "/tx_status" (object ["_tx_hashes" .= map hex ids])
+
+-- | The account of a stake address, given as its bech32 text.
+accountInfoRequest :: Text -> HttpRequest
+accountInfoRequest address =
+    post "/account_info" (object ["_stake_addresses" .= [address]])
+
+-- | The latest minting transaction and the supply of an asset.
+assetInfoRequest :: ByteString -> ByteString -> HttpRequest
+assetInfoRequest policy name =
+    post
+        "/asset_info"
+        (object ["_asset_list" .= [[hex policy, hex name]]])
+
+-- | The transactions with their inputs and outputs resolved as JSON.
+txInfoRequest :: [ByteString] -> HttpRequest
+txInfoRequest ids =
+    post
+        "/tx_info"
+        ( object
+            [ "_assets" .= True
+            , "_bytecode" .= True
+            , "_inputs" .= True
+            , "_scripts" .= True
+            , "_tx_hashes" .= map hex ids
+            ]
+        )
 
 -- ---------------------------------------------------------------------
 -- Rows
@@ -253,3 +289,57 @@ decodeStatusRows = rows $ withObject "tx_status" $ \o ->
     StatusRow
         <$> (o .: "tx_hash" >>= fromHex)
         <*> o .:? "num_confirmations"
+
+-- | An account as the service holds it: its address and registration.
+data AccountRow = AccountRow
+    { accountAddress :: Text
+    , accountStatus :: Text
+    }
+    deriving stock (Eq, Show)
+
+-- | The rows of an @account_info@ answer; none for an unknown address.
+decodeAccountRows :: Value -> Either Text [AccountRow]
+decodeAccountRows = rows $ withObject "account_info" $ \o ->
+    AccountRow <$> o .: "stake_address" <*> o .: "status"
+
+{- | An asset as the service holds it: its identity, its latest minting
+transaction and its current supply.
+-}
+data AssetRow = AssetRow
+    { assetRowPolicy :: ByteString
+    , assetRowName :: ByteString
+    , assetMintingTx :: ByteString
+    , assetSupply :: Integer
+    }
+    deriving stock (Eq, Show)
+
+-- | The rows of an @asset_info@ answer; none for an unknown asset.
+decodeAssetRows :: Value -> Either Text [AssetRow]
+decodeAssetRows = rows $ withObject "asset_info" $ \o ->
+    AssetRow
+        <$> (o .: "policy_id" >>= fromHex)
+        <*> (o .: "asset_name" >>= fromHex)
+        <*> (o .: "minting_tx_hash" >>= fromHex)
+        <*> (o .: "total_supply" >>= supply)
+  where
+    supply = \case
+        String t | [(n, "")] <- reads (T.unpack t) -> pure n
+        Number n | isInteger n, base10Exponent n <= 40 -> pure (truncate n)
+        _ -> fail "the supply is not a whole number"
+
+-- | A transaction as @tx_info@ lists it: its id and the outputs it spends.
+data TxInfoRow = TxInfoRow
+    { infoTx :: ByteString
+    , infoInputs :: [(ByteString, Word64)]
+    }
+    deriving stock (Eq, Show)
+
+-- | The rows of a @tx_info@ answer.
+decodeTxInfoRows :: Value -> Either Text [TxInfoRow]
+decodeTxInfoRows = rows $ withObject "tx_info" $ \o ->
+    TxInfoRow
+        <$> (o .: "tx_hash" >>= fromHex)
+        <*> (o .: "inputs" >>= traverse input)
+  where
+    input = withObject "input" $ \i ->
+        (,) <$> (i .: "tx_hash" >>= fromHex) <*> i .: "tx_index"

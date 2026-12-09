@@ -54,17 +54,22 @@ spec recordings = describe "script registered" $ do
                         , ("status", String status)
                         ]
                     )
-            refused (name, rows) = it ("is not answered: " <> name) $ do
+            refused (name, part, rows) = it ("is not answered: " <> name) $ do
                 exchange <- exchangeOver (answering recordings registeredAddress rows)
                 answer <-
                     exchangeScriptRegistered
                         exchange
                         (ScriptRegisteredRequest (scriptOf registeredAddress))
-                unavailableWith "" answer
+                unavailableWith part answer
         forM_
-            [ ("a status that is neither", [row "deregistered" registeredAddress])
+            [
+                ( "a status that is neither"
+                , "gives the account the status"
+                , [row "deregistered" registeredAddress]
+                )
             ,
                 ( "a row for another stake address"
+                , "answered for the stake address"
                 ,
                     [ row
                         "registered"
@@ -73,6 +78,7 @@ spec recordings = describe "script registered" $ do
                 )
             ,
                 ( "two rows"
+                , "several accounts"
                 ,
                     [ row "registered" registeredAddress
                     , row "registered" registeredAddress
@@ -80,6 +86,7 @@ spec recordings = describe "script registered" $ do
                 )
             ,
                 ( "a row without a status"
+                , "status"
                 , [Object (KM.fromList [("stake_address", String registeredAddress)])]
                 )
             ]

@@ -56,10 +56,10 @@ spec recordings = describe "mint record" $ do
             roundTrips (AnswerMintRecord <$> answer)
             openedRequests >>= (`shouldBe` [assetInfoRequest unknown])
     describe "an answer that is not one" $ do
-        let refused (name, edit) = it ("is not answered: " <> name) $ do
+        let refused (name, part, edit) = it ("is not answered: " <> name) $ do
                 exchange <- exchangeOver (editing recordings edit)
                 answer <- exchangeMintRecord exchange (MintRecordRequest minted)
-                unavailableWith "" answer
+                unavailableWith part answer
             infoField key value =
                 ( "/asset_info"
                 , \case
@@ -70,20 +70,28 @@ spec recordings = describe "mint record" $ do
         forM_
             [
                 ( "a supply that is no number"
+                , "whole number"
                 , infoField "total_supply" (String "many")
                 )
-            , ("a negative supply", infoField "total_supply" (String "-1"))
+            ,
+                ( "a negative supply"
+                , "64-bit natural"
+                , infoField "total_supply" (String "-1")
+                )
             ,
                 ( "a supply above 2^64 - 1"
+                , "64-bit natural"
                 , infoField "total_supply" (String "18446744073709551616")
                 )
-            , ("no supply", infoField "total_supply" Null)
+            , ("no supply", "whole number", infoField "total_supply" Null)
             ,
                 ( "a minting transaction that is no hash"
+                , "hexadecimal"
                 , infoField "minting_tx_hash" (String "zz")
                 )
             ,
                 ( "two rows of asset_info"
+                , "several rows"
                 ,
                     ( "/asset_info"
                     , \case Array rows -> Array (rows <> rows); other -> other
@@ -91,10 +99,12 @@ spec recordings = describe "mint record" $ do
                 )
             ,
                 ( "no row of tx_info for the minting transaction"
+                , "minting transaction once"
                 , txRows (const (Array V.empty))
                 )
             ,
                 ( "a row of tx_info for another transaction"
+                , "minting transaction once"
                 , txRows
                     ( \case
                         Array rows ->
@@ -104,6 +114,7 @@ spec recordings = describe "mint record" $ do
                 )
             ,
                 ( "an input that names no transaction"
+                , "tx_hash"
                 , txRows
                     ( \case
                         Array rows ->

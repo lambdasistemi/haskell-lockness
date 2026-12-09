@@ -34,6 +34,7 @@ import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
 import Crypto.Hash (Blake2b_256, Digest, digestFromByteString, hash)
 import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Base16 qualified as Base16
 import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (nub)
@@ -208,9 +209,14 @@ exchange transport config session =
                     single' transport genesisRequest
                         >>= liftEither . decodeNetworkMagic
                 pure (OperationAnswer session (Network magic) ())
-        , exchangeScriptRegistered = \_ ->
-            notCovered OperationScriptRegistered
-        , exchangeMintRecord = \_ -> notCovered OperationMintRecord
+        , exchangeScriptRegistered = \(ScriptRegisteredRequest (ScriptHash script)) ->
+            answering AnswerScriptRegistered $ do
+                registered <- scriptRegistered transport config script
+                pure (OperationAnswer session registered ())
+        , exchangeMintRecord = \(MintRecordRequest asset) ->
+            answering AnswerMintRecord $ do
+                record <- mintRecord transport asset
+                pure (OperationAnswer session record ())
         , exchangeHistory = \_ -> notCovered OperationHistory
         , exchangeInclusion = \(InclusionRequest ids) ->
             answering AnswerInclusion $ do
@@ -474,3 +480,77 @@ inclusion transport config ids = do
 
 hexText :: ByteString -> Text
 hexText = TE.decodeUtf8 . Base16.encode
+
+-- ---------------------------------------------------------------------
+-- Script registration and mint records
+
+{- | Whether the stake credential of a script is registered on the network
+of the session: the status of its reward account, which Koios does not list
+when the address was never seen.
+-}
+scriptRegistered
+    :: Transport -> Config -> ByteString -> Step Bool
+scriptRegistered transport config script = do
+    let Network magic = configNetwork config
+        header = 0xf0 + (if magic == mainnetMagic then 1 else 0)
+    address <-
+        maybe
+            (throwE (Unavailable "the stake credential has no address"))
+            pure
+            (renderAddress (BS.cons header script))
+    rows <-
+        single' transport (accountInfoRequest address)
+            >>= liftEither . decodeAccountRows
+    case rows of
+        [] -> pure False
+        [AccountRow named status]
+            | named /= address ->
+                throwE
+                    (Unavailable ("Koios answered for the stake address " <> named))
+            | status == "registered" -> pure True
+            | status == "not registered" -> pure False
+            | otherwise ->
+                throwE (Unavailable ("Koios gives the account the status " <> status))
+        _ ->
+            throwE
+                (Unavailable "Koios answered several accounts for one stake address")
+  where
+    mainnetMagic = 764824073
+
+{- | The mint record of an asset: the latest minting transaction and the
+current supply from @asset_info@, and the outputs that transaction spent
+from @tx_info@. An asset Koios has no row for has no record.
+-}
+mintRecord :: Transport -> Asset -> Step (Maybe MintRecord)
+mintRecord transport (Asset (PolicyId policy) (AssetName name)) = do
+    rows <-
+        single' transport (assetInfoRequest policy name)
+            >>= liftEither . decodeAssetRows
+    case rows of
+        [] -> pure Nothing
+        [AssetRow{assetRowPolicy, assetRowName, assetMintingTx, assetSupply}]
+            | assetRowPolicy /= policy || assetRowName /= name ->
+                throwE (Unavailable "Koios answered for another asset")
+            | assetSupply < 0 || assetSupply > toInteger (maxBound :: Word64) ->
+                throwE (Unavailable "the supply is not a 64-bit natural number")
+            | otherwise -> do
+                infos <-
+                    single' transport (txInfoRequest [assetMintingTx])
+                        >>= liftEither . decodeTxInfoRows
+                case [row | row <- infos, infoTx row == assetMintingTx] of
+                    [TxInfoRow{infoInputs}] ->
+                        pure
+                            ( Just
+                                MintRecord
+                                    { mintTx = TxId assetMintingTx
+                                    , mintSpent =
+                                        [TxInput (TxId t) index | (t, index) <- infoInputs]
+                                    , mintSupply = fromInteger assetSupply
+                                    }
+                            )
+                    _ ->
+                        throwE
+                            ( Unavailable
+                                "Koios did not answer the minting transaction once"
+                            )
+        _ -> throwE (Unavailable "Koios answered several rows for one asset")
