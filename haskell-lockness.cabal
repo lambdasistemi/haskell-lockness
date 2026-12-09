@@ -93,6 +93,7 @@ library koios-core
     Lockness.Koios.Http
     Lockness.Koios.Parameters
     Lockness.Koios.Provider
+    Lockness.Koios.Time
     Lockness.Koios.Transport
     Lockness.Koios.Wire
 

@@ -59,6 +59,7 @@ import Lockness.Koios.Cbor
     )
 import Lockness.Koios.Client (paged, single)
 import Lockness.Koios.Parameters (decodeProtocolParameters)
+import Lockness.Koios.Time (genesisFault, pinFault)
 import Lockness.Koios.Transport (HttpRequest, Transport)
 import Lockness.Koios.Wire
 import Lockness.Seam.Codec
@@ -120,9 +121,12 @@ koiosProviderVia transport config = case configFault config of
 
 -- | Why a configuration is refused.
 configFault :: Config -> Maybe Text
-configFault Config{configPageSize, configPageCeiling}
+configFault Config{configPageSize, configPageCeiling, configNetworkTime}
     | configPageSize <= 0 = Just "the page size must be positive"
     | configPageCeiling <= 0 = Just "the page ceiling must be positive"
+    | Just pinned <- configNetworkTime
+    , Just fault <- pinFault pinned =
+        Just ("the pinned era history is not one: " <> fault)
     | otherwise = Nothing
 
 build :: Transport -> Config -> IO Provider
@@ -202,7 +206,16 @@ exchange transport config session =
                             }
                         ()
                     )
-        , exchangeNetworkTime = \_ -> notCovered OperationNetworkTime
+        , exchangeNetworkTime = \_ -> case configNetworkTime config of
+            Nothing -> notCovered OperationNetworkTime
+            Just pinned ->
+                answering AnswerNetworkTime $ do
+                    genesis <- single' transport genesisRequest
+                    maybe
+                        (pure ())
+                        (throwE . Unavailable)
+                        (genesisFault (configNetwork config) pinned genesis)
+                    pure (OperationAnswer session pinned Nothing)
         , exchangeServedNetwork = \_ ->
             answering AnswerServedNetwork $ do
                 magic <-

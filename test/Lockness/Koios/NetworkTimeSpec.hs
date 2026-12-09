@@ -21,6 +21,7 @@ import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
+import Data.Word (Word64)
 import Lockness.Koios.Harness
 import Lockness.Koios.Provider (Config (..), koiosProviderVia)
 import Lockness.Koios.Scripted
@@ -88,12 +89,12 @@ spec recordings = describe "network time" $ do
             ,
                 ( "the epoch size of the current era"
                 , "epoch size"
-                , onLast (\era -> era{eraEpochSize = 432001}) pinned
+                , onLast (resized 216000) pinned
                 )
             ,
                 ( "the slot length of the current era"
                 , "slot length"
-                , onLast (\era -> era{eraSlotLength = 1001}) pinned
+                , onLast (slowed 2000) pinned
                 )
             ]
             refusing
@@ -288,3 +289,31 @@ onGenesis f = \case
     row = \case
         Object o -> Object (f o)
         other -> other
+
+{- | An era with another epoch size and an end that still follows from its
+slots: a different network, not a broken pin.
+-}
+resized :: Word64 -> EraSummary -> EraSummary
+resized size era =
+    era
+        { eraEpochSize = size
+        , eraEnd =
+            fmap
+                (\b -> b{boundEpoch = boundEpoch (eraStart era) + slots `div` size})
+                (eraEnd era)
+        }
+  where
+    slots = maybe 0 (\b -> boundSlot b - boundSlot (eraStart era)) (eraEnd era)
+
+-- | An era with another slot length and an end that still follows from it.
+slowed :: Word64 -> EraSummary -> EraSummary
+slowed millis era =
+    era
+        { eraSlotLength = millis
+        , eraEnd =
+            fmap
+                (\b -> b{boundTime = boundTime (eraStart era) + slots * millis})
+                (eraEnd era)
+        }
+  where
+    slots = maybe 0 (\b -> boundSlot b - boundSlot (eraStart era)) (eraEnd era)
