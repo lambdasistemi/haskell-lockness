@@ -30,7 +30,13 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Word (Word64)
-import Lockness.Koios.Cbor (Parts (..), bodyReferences, outputHolds)
+import Lockness.Koios.Cbor
+    ( Outputs (..)
+    , Parts (..)
+    , bodyOutputs
+    , bodyReferences
+    , outputHolds
+    )
 import Lockness.Koios.Config (Config)
 import Lockness.Koios.Read
 import Lockness.Koios.Transport (Transport)
@@ -71,8 +77,10 @@ assetHistory transport config (Asset (PolicyId policy) (AssetName name)) from th
             transport
             config
             [creator | creator <- creators, creator `Map.notMember` listed]
+    omittedFault <- omitted transport config policy name listed created
+    maybe (pure ()) (throwE . Unavailable) omittedFault
     let known = Map.union listed created
-    forM (blocksOf wanted) (block policy name known)
+    forM (blocksOf wanted) (block known)
 
 -- | The listing must go up in height and name a transaction once.
 checkListing :: [AssetTxRow] -> Step ()
@@ -110,12 +118,10 @@ spentOf parts =
     bodyReferences (if partValid parts then 0 else 13) (partBody parts)
 
 block
-    :: ByteString
-    -> ByteString
-    -> Map ByteString (CborRow, Parts)
+    :: Map ByteString (CborRow, Parts)
     -> (Word64, [ByteString])
     -> Step HistoryBlock
-block policy name known (height, ids) = do
+block known (height, ids) = do
     rows <- forM ids $ \txid ->
         maybe
             ( throwE
@@ -161,29 +167,6 @@ block policy name known (height, ids) = do
                 , historicalReferences = referenced
                 }
             )
-    -- a creator of the same block that holds the asset and is not listed
-    -- would be a transaction of the block missing from it
-    forM_' resolved $ \(_, tx) ->
-        forM_'
-            (historicalSpent tx <> historicalReferences tx)
-            $ \(OutputEntry (TxInput (TxId creator) _) (Output bytes)) ->
-                case Map.lookup creator known of
-                    Just (row, _)
-                        | creator `notElem` ids
-                        , BlockHash (cborBlock row) == pointBlockHash point
-                        , cborSlot row == pointSlot point -> do
-                            holds <- liftEither (outputHolds policy name bytes)
-                            when holds $
-                                throwE
-                                    ( Unavailable
-                                        ( "the listing of the asset omits transaction "
-                                            <> hexText creator
-                                            <> " of block "
-                                            <> T.pack (show height)
-                                            <> ", which creates an output holding it"
-                                        )
-                                    )
-                    _ -> pure ()
     ordered <- creatorsFirst resolved
     case ordered of
         t : ts ->
@@ -224,3 +207,62 @@ creatorsFirst txs = go Set.empty txs
             (before, (txid, tx) : after) ->
                 (tx :)
                     <$> go (Set.insert txid emitted) (before <> after)
+
+{- | A transaction fetched only as a creator, that sits in a block the
+listing answers and touches the asset, is a transaction of that block the
+listing leaves out: the block would be answered incomplete. It touches the
+asset when any of its outputs holds it, or any output its inputs spend does.
+Which one is found is named, with its block, or nothing when none is.
+-}
+omitted
+    :: Transport
+    -> Config
+    -> ByteString
+    -> ByteString
+    -> Map ByteString (CborRow, Parts)
+    -> Map ByteString (CborRow, Parts)
+    -> Step (Maybe Text)
+omitted transport config policy name listed created = do
+    let points =
+            Set.fromList
+                [(cborBlock row, cborSlot row) | (row, _) <- Map.elems listed]
+        suspects =
+            [ (txid, row, parts)
+            | (txid, (row, parts)) <- Map.toList created
+            , (cborBlock row, cborSlot row) `Set.member` points
+            ]
+    outputsHold <- forM suspects $ \(txid, row, parts) -> do
+        Outputs regular returned <- liftEither (bodyOutputs (partBody parts))
+        held <-
+            liftEither
+                (traverse (outputHolds policy name) (regular <> maybe [] pure returned))
+        pure [reason txid row | or held]
+    -- the outputs its inputs spend: their creators are fetched once more
+    inputs <- forM suspects $ \(txid, row, parts) ->
+        (,,) txid row <$> liftEither (spentOf parts)
+    let creators =
+            nub
+                [ creator
+                | (_, _, refs) <- inputs
+                , (creator, _) <- refs
+                , creator `Map.notMember` listed
+                , creator `Map.notMember` created
+                ]
+    fetched <- fetchTransactions transport config creators
+    let everything = Map.unions [listed, created, fetched]
+    inputsHold <- forM inputs $ \(txid, row, refs) -> do
+        held <- forM refs $ \(creator, index) -> do
+            OutputEntry _ (Output bytes) <-
+                outputEntry everything (TxInput (TxId creator) index)
+            liftEither (outputHolds policy name bytes)
+        pure [reason txid row | or held]
+    pure $ case concat (outputsHold <> inputsHold) of
+        found : _ -> Just found
+        [] -> Nothing
+  where
+    reason txid row =
+        "the listing of the asset omits transaction "
+            <> hexText txid
+            <> " of block "
+            <> maybe "of the same point" (T.pack . show) (cborHeight row)
+            <> ", which touches the asset"

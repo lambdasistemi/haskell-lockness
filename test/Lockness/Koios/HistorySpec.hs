@@ -18,6 +18,8 @@ import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -117,6 +119,7 @@ spec recordings = describe "history" $ do
                 Nothing
         fmap answerValue answer `shouldBe` Right []
         roundTrips (AnswerHistory <$> answer)
+    omittedSpec
     describe "a block of two transactions, one spending the other" $ do
         forM_ [20, 1] $ \size -> do
             let config = configured{configPageSize = size}
@@ -478,3 +481,142 @@ foreignCbor recordings =
         (recordedTransaction recordings txIdC8c5Text)
   where
     txIdC8c5Text = "c8c5be03023b828cffd1dc623b345c3ef061f73b0d7ddb1b8b4d924d2a1c57a3"
+
+-- ---------------------------------------------------------------------
+-- A block of two transactions that the listing names one of
+
+{- | An output of a derived transaction: a one-byte address and a value that
+is a coin, or a coin with one token of the asset of the history.
+-}
+derivedOutput :: Bool -> ByteString
+derivedOutput holds =
+    BS.concat
+        [ BS.pack [0x82, 0x41, 0xaa]
+        , if holds then withAsset else BS.pack [0x01]
+        ]
+  where
+    AssetName name = assetName assetBb41
+    withAsset =
+        BS.concat
+            [ BS.pack [0x82, 0x01, 0xa1, 0x58, 0x1c]
+            , policy8ac9
+            , BS.pack [0xa1, 0x58, 0x20]
+            , name
+            , BS.pack [0x01]
+            ]
+
+-- | The creator: no inputs, two outputs, given whether each holds the asset.
+derivedCreatorBody :: (Bool, Bool) -> ByteString
+derivedCreatorBody (first, second) =
+    BS.concat
+        [ BS.pack [0xa2, 0x00, 0x80, 0x01, 0x82]
+        , derivedOutput first
+        , derivedOutput second
+        ]
+
+-- | The spender: it spends the first output of the creator.
+derivedSpenderBody :: ByteString -> ByteString
+derivedSpenderBody creatorHash =
+    BS.concat
+        [ BS.pack [0xa2, 0x00, 0x81, 0x82, 0x58, 0x20]
+        , creatorHash
+        , BS.pack [0x00, 0x01, 0x81]
+        , derivedOutput True
+        ]
+
+derivedTransactionOf :: ByteString -> ByteString
+derivedTransactionOf body = BS.concat [BS.pack [0x84], body, BS.pack [0xa0, 0xf5, 0xf6]]
+
+{- | Koios for the derived block at the given height: the listing names the
+spender only, and the transactions of the block are in one block.
+-}
+derivedBlockKoios
+    :: (Bool, Bool) -> HttpRequest -> IO (Either Text HttpResponse)
+derivedBlockKoios holds request = pure . Right $ case httpPath request of
+    "/asset_txs" ->
+        (jsonResponse listingBody){httpHeaders = [("content-range", "0-0/1")]}
+    "/tx_cbor" ->
+        jsonResponse (encodeRows [row t | t <- requested, t `elem` known])
+    other -> error ("derived block Koios: " <> T.unpack other)
+  where
+    listingBody =
+        encodeRows
+            [ Object
+                ( KM.fromList
+                    [ ("tx_hash", String (bodyHash spenderBody))
+                    , ("epoch_no", Number 1)
+                    , ("block_height", Number 100)
+                    ]
+                )
+            ]
+    creatorBody = derivedCreatorBody holds
+    creatorHashBytes = hexBytes (bodyHash creatorBody)
+    spenderBody = derivedSpenderBody creatorHashBytes
+    known = [bodyHash creatorBody, bodyHash spenderBody]
+    cborOfId t
+        | t == bodyHash creatorBody = derivedTransactionOf creatorBody
+        | otherwise = derivedTransactionOf spenderBody
+    row t =
+        Object
+            ( KM.fromList
+                [ ("tx_hash", String t)
+                , ("block_hash", String (T.replicate 64 "a"))
+                , ("block_height", Number 100)
+                , ("absolute_slot", Number 7)
+                , ("cbor", String (hexText (cborOfId t)))
+                ]
+            )
+    requested = case httpBody request of
+        Just (Object o)
+            | Just (Array v) <- KM.lookup "_tx_hashes" o ->
+                [t | String t <- V.toList v]
+        _ -> []
+    encodeRows = LBS.toStrict . Aeson.encode . Array . V.fromList
+
+{- | A transaction of the block that the listing leaves out is never
+answered around: if it touches the asset in any output, the read refuses; a
+creator of the same block that does not touch it is only funding.
+-}
+omittedSpec :: Spec
+omittedSpec = describe "a transaction of the block that the listing does not name" $ do
+    let asked holds = do
+            exchange <- exchangeOver (derivedBlockKoios holds)
+            historyOf exchange assetBb41 Nothing Nothing
+        creatorBody = derivedCreatorBody
+        spenderBody holds = derivedSpenderBody (hexBytes (bodyHash (creatorBody holds)))
+    it
+        "refuses it when the asset is in an output the block does not spend"
+        $ do
+            answer <- asked (False, True)
+            unavailableWith "omits" answer
+            unavailableWith (bodyHash (creatorBody (False, True))) answer
+    it "refuses it when the asset is in the output the block spends" $ do
+        answer <- asked (True, False)
+        unavailableWith "omits" answer
+    it "answers the block when the creator does not touch the asset" $ do
+        answer <- asked (False, False)
+        fmap (map blockHeight . answerValue) answer `shouldBe` Right [100]
+        fmap
+            ( map (fmap (length . historicalSpent) . blockTransactions)
+                . answerValue
+            )
+            answer
+            `shouldBe` Right [1 :| []]
+        fmap
+            ( \a ->
+                [ [ o
+                  | OutputEntry _ (Output o) <- historicalSpent tx
+                  ]
+                | b <- answerValue a
+                , tx <- NE.toList (blockTransactions b)
+                ]
+            )
+            answer
+            `shouldBe` Right [[derivedOutput False]]
+        fmap
+            ( map (txBody . historicalMaterial)
+                . concatMap (NE.toList . blockTransactions)
+                . answerValue
+            )
+            answer
+            `shouldBe` Right [TransactionBody (spenderBody (False, False))]
