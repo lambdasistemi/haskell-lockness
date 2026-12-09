@@ -56,6 +56,7 @@ let
         ghc
         pkgs.coreutils
         pkgs.findutils
+        pkgs.gawk
         pkgs.gnugrep
       ];
       text = ''
