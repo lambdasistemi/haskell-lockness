@@ -538,17 +538,17 @@
     "lockness": {
       "flake": false,
       "locked": {
-        "lastModified": 1796763944,
-        "narHash": "sha256-NEDHczfGbV9IVENU3VYIJzmTESoENilv5QNDPAm/TNY=",
+        "lastModified": 1796769735,
+        "narHash": "sha256-koey/VOKIXUq5pdjKdwengEya7rHJZ1qPdyNHVQGuCI=",
         "owner": "lambdasistemi",
         "repo": "lockness",
-        "rev": "33a372b0d0dd11865eb6edad9fcc498b2ef8996f",
+        "rev": "105fca23168283c2da40859d7c69094e524c946a",
         "type": "github"
       },
       "original": {
         "owner": "lambdasistemi",
         "repo": "lockness",
-        "rev": "33a372b0d0dd11865eb6edad9fcc498b2ef8996f",
+        "rev": "105fca23168283c2da40859d7c69094e524c946a",
         "type": "github"
       }
     },

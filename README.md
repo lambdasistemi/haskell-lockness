@@ -23,7 +23,7 @@ This library is the [Lockness](https://github.com/lambdasistemi/lockness) chain-
 
 ## Data format
 
-The library encodes and decodes every object of the Lockness seam data format, version one (`contracts/seam/v1/seam.cddl` of Lockness, pinned at commit `33a372b0d0dd11865eb6edad9fcc498b2ef8996f`): the session with its binding and capability profile, the evidence an answer may carry, the input and the answer of every operation, the protocol parameters and the five provider refusals.
+The library encodes and decodes every object of the Lockness seam data format, version one (`contracts/seam/v1/seam.cddl` of Lockness, pinned at commit `105fca23168283c2da40859d7c69094e524c946a`): the session with its binding and capability profile, the evidence an answer may carry, the input and the answer of every operation, the protocol parameters and the five provider refusals.
 
 - `Lockness.Seam.Objects` has one Haskell type for each rule family.
 - `Lockness.Seam.Codec` decodes any valid CBOR of the format and returns the object together with the bytes it was decoded from, so that re-emitting a decoded object gives back exactly those bytes. Its encoder writes the deterministic form the format README describes: shortest integers, definite lengths, map keys in canonical order.
@@ -33,9 +33,31 @@ The library encodes and decodes every object of the Lockness seam data format, v
 
 The test suite reads the Lockness example corpus from the directory named by `LOCKNESS_SEAM_CORPUS` (the dev shell and `nix run .#unit-tests` set it to the pinned revision): every valid example decodes under its rule and re-emits its bytes, every invalid example is rejected, every listed output is a slice of its transaction body, and every valid example rewritten into other valid CBOR forms (longer integers, indefinite lengths, chunked strings, reordered maps) still decodes and re-emits its input.
 
+## Operations and capability profile
+
+A provider declares what it can do in the session it answers an acquisition with: whether the session is bound to a chain point (a snapshot), which evidence kinds it serves, and whether it walks a lineage. The declaration is data; the library turns it into a type, and nothing consults which provider it came from. A provider that binds no point serves no evidence kind. Whether a provider covers a request is not part of the profile: that is the run-time `not-covered` refusal.
+
+`Lockness.Seam.Capability` has the profile as a type, `Lockness.Seam.Provider` the provider as a record (an acquisition, then one function per operation, then a release; no routes, no transport), and `Lockness.Seam.Session` the session.
+
+```haskell
+openSession
+    (andEvidence SAddressMembership needSnapshot)   -- what this code requires
+    provider
+    Acquisition{acquireNetwork = Network 42, acquireAt = AtLatest}
+    $ \seam -> do                                    -- written for any profile that meets it
+        let point = boundPoint seam                  -- compiles: a snapshot was required
+        answer <- outputs seam request
+        pure (fmap (witnessOfKind SAddressMembership . answerWitness) answer)
+```
+
+- Code that reads the bound point needs a snapshot; code that reads evidence of a kind needs that kind. Code written for any provider, or that did not require it, does not compile, and the message names the kind. A witness holds only evidence of declared kinds, and none at all for a profile that declares none.
+- `openSession` takes the requirement (nothing, a snapshot, evidence kinds, also from data with `someRequirement`), asks the provider to acquire, and compares the declaration with the requirement. A declaration that falls short gives `MissingCapabilities`, naming every missing capability, before any operation request reaches the provider; the session is released. The provider's refusals at acquisition (`unavailable-point`, `wrong-network`, `unavailable`) pass through as the format defines them. A session that is not bound where an acquisition at a named point asked, or whose declaration contradicts itself, is refused too.
+- The session has one function per operation: `outputs`, `protocolParameters`, `tip`, `networkTime`, `servedNetwork`, `scriptRegistered`, `mintRecord`, `history`, `inclusion`, `transactions`, `lineage`. Each answers or refuses. A read is refused, never answered, when the provider answers for another session, when an `inclusion` or `transactions` answer has not one entry per requested id, when a `transactions` body does not hash to the id requested at its position, or when its witness holds evidence of a kind the profile does not declare. The answers and their evidence are carried untouched; no type classifies an answer as verified.
+- The scope of `openSession` is the life of the session. Reads that do not overlap an interrupted end of the scope are ordered with it: a read that has started completes before the session is released, and every read after it answers the refusal of the format for a session that is over (the point echoed for a bound session, the session id for an unbound one) without reaching the provider. The session is released once, however the scope ends. The limit: an interrupt delivered to the thread that ends a scope while it waits for admitted reads releases the exchange at once, and a read admitted before the end may then reach the released exchange.
+
 ## Status
 
-The data format is implemented. The operations as a typed interface and the Koios backend are not yet. The [constitution](.specify/memory/constitution.md) is in place. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
+The data format and the operations as a typed interface are implemented. The Koios backend is not yet. The [constitution](.specify/memory/constitution.md) is in place. The seam is being defined in [Lockness issue 43](https://github.com/lambdasistemi/lockness/issues/43).
 
 ## Build
 
