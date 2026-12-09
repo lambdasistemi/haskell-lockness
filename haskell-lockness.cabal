@@ -90,9 +90,11 @@ library koios-core
     Lockness.Koios.Address
     Lockness.Koios.Cbor
     Lockness.Koios.Client
+    Lockness.Koios.Config
     Lockness.Koios.Http
     Lockness.Koios.Parameters
     Lockness.Koios.Provider
+    Lockness.Koios.Read
     Lockness.Koios.Time
     Lockness.Koios.Transport
     Lockness.Koios.Wire
