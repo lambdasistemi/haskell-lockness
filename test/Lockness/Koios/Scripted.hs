@@ -22,6 +22,7 @@ module Lockness.Koios.Scripted
     , replying
     ) where
 
+import Control.Exception (throwIO)
 import Data.Aeson (Value (..), eitherDecodeStrict', encode)
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types
@@ -42,7 +43,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Vector qualified as V
-import Lockness.Koios
+import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse (..)
@@ -152,19 +153,23 @@ cborRequest ids =
                 )
         }
 
--- | The transport that answers from recordings.
+{- | The transport that answers from recordings. A request with no recording
+is not answered: the test fails with it.
+-}
 transportOver :: [Recording] -> Transport
-transportOver rs = Transport $ \q -> pure (answer q)
+transportOver rs = Transport $ \q -> case answer q of
+    Just response -> pure (Right response)
+    Nothing -> throwIO (userError ("unrecorded request: " <> show q))
   where
     answer q = case [recordingResponse r | r <- rs, matches q r] of
-        (response : _) -> Right response
-        [] -> case tx_cbor q of
-            Just response -> Right response
-            Nothing -> Left ("no recording for " <> T.pack (show q))
-    tx_cbor q = do
+        (response : _) -> Just response
+        [] -> manyTransactions q
+    -- Koios answers a request for several transactions with their rows, in
+    -- no order that the request fixes: here the reverse of the order asked.
+    manyTransactions q = do
         ids <- hashesOf q
         rows <- mapM single ids
-        let flat = concat rows
+        let flat = concat (reverse rows)
         pure
             HttpResponse
                 { httpStatus = 200
@@ -178,10 +183,15 @@ transportOver rs = Transport $ \q -> pure (answer q)
             Right (Array v) -> Just (V.toList v)
             _ -> Nothing
     hashesOf q
-        | httpPath q == "/tx_cbor"
+        | httpMethod q == Post
+        , httpPath q == "/tx_cbor"
+        , null (httpQuery q)
         , Just (Object o) <- httpBody q
-        , Just (Array v) <- KM.lookup "_tx_hashes" o =
-            Just (mapMaybe (\case String s -> Just s; _ -> Nothing) (V.toList v))
+        , [("_tx_hashes", Array v)] <- KM.toList o
+        , ids@(_ : _ : _) <-
+            mapMaybe (\case String s -> Just s; _ -> Nothing) (V.toList v)
+        , length ids == V.length v =
+            Just ids
         | otherwise = Nothing
 
 {- | A transport over recordings that keeps every request it receives, and

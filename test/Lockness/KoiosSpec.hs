@@ -1,5 +1,7 @@
 module Lockness.KoiosSpec (spec) where
 
+import Codec.CBOR.Read (deserialiseFromBytes)
+import Codec.CBOR.Term (Term (..), decodeTerm)
 import Control.Monad (forM_, unless, void, when)
 import Data.Aeson
     ( Value (..)
@@ -10,6 +12,7 @@ import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as LBS
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toBoundedInteger)
@@ -17,16 +20,19 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
-import Lockness.Koios
+import Lockness.Koios.Oracle
+import Lockness.Koios.Provider
     ( Config (..)
-    , HttpRequest (..)
-    , HttpResponse (..)
-    , Transport (..)
     , defaultConfig
     , koiosProviderVia
     )
-import Lockness.Koios.Oracle
 import Lockness.Koios.Scripted
+import Lockness.Koios.Surface (inScope)
+import Lockness.Koios.Transport
+    ( HttpRequest (..)
+    , HttpResponse (..)
+    , Transport (..)
+    )
 import Lockness.Seam.Codec
     ( answerCodec
     , decode
@@ -458,6 +464,7 @@ outputCase recordings (Case name query file) = it name $ do
     answer <- exchangeOutputs openedExchange (OutputsRequest query)
     fmap answerValue answer
         `shouldBe` Right (expectedEntry recordings <$> inputs)
+    fmap answerWitness answer `shouldBe` Right Nothing
     roundTrips (AnswerOutputs <$> answer)
 
 {- | The output an input names: its bytes cut out of the recorded creating
@@ -554,6 +561,28 @@ roundTrips = \case
         case decode answerCodec bytes of
             Right received -> receivedValue received `shouldBe` answer
             Left e -> expectationFailure (show e)
+        witnessKeys bytes `shouldBe` Right 0
+
+{- | How many times the encoded answer holds a map key "witness", at the top
+of the answer or anywhere inside it. A layer-zero provider never carries one.
+-}
+witnessKeys :: ByteString -> Either String Int
+witnessKeys bytes =
+    case deserialiseFromBytes decodeTerm (LBS.fromStrict bytes) of
+        Left e -> Left (show e)
+        Right (_, term) -> Right (count term)
+  where
+    count = \case
+        TMap pairs -> sum [keyCount k + count k + count v | (k, v) <- pairs]
+        TMapI pairs -> sum [keyCount k + count k + count v | (k, v) <- pairs]
+        TList xs -> sum (map count xs)
+        TListI xs -> sum (map count xs)
+        TTagged _ t -> count t
+        _ -> 0
+    keyCount = \case
+        TString "witness" -> 1
+        TStringI "witness" -> 1
+        _ -> 0
 
 -- ---------------------------------------------------------------------
 -- Things the recordings name
@@ -632,6 +661,35 @@ surface :: Spec
 surface = do
     cabal <- runIO (lines <$> readFile "haskell-lockness.cabal")
     let stanzas = stanzasOf cabal
+    it "brings into scope exactly the constructor and its configuration" $
+        inScope
+            `shouldBe` [ ("koiosProvider", True)
+                       , ("defaultConfig", True)
+                       , ("Config", True)
+                       , ("configNetwork", True)
+                       , ("configBaseUrl", True)
+                       , ("configPageSize", True)
+                       , ("configPageCeiling", True)
+                       , ("koiosProviderVia", False)
+                       , ("Transport", False)
+                       , ("transportSend", False)
+                       , ("HttpRequest", False)
+                       , ("HttpResponse", False)
+                       , ("HttpMethod", False)
+                       , ("httpMethod", False)
+                       , ("httpPath", False)
+                       , ("httpQuery", False)
+                       , ("httpBody", False)
+                       , ("httpStatus", False)
+                       , ("httpHeaders", False)
+                       , ("httpResponseBody", False)
+                       , ("httpTransport", False)
+                       , ("renderAddress", False)
+                       , ("splitTransaction", False)
+                       , ("bodyOutputs", False)
+                       , ("single", False)
+                       , ("paged", False)
+                       ]
     it "exposes exactly Lockness.Koios from the koios sublibrary" $
         exposedModules (stanzaNamed "library koios" stanzas)
             `shouldBe` ["Lockness.Koios"]

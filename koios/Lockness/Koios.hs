@@ -14,24 +14,14 @@ This release serves @outputs@ (every query of the format), @transactions@,
 reads of one session may see different tips. A Byron address query is
 answered @not-covered@.
 
-The provider is built over a 'Transport'. 'koiosProvider' uses the live
-HTTP transport at the configured base URL; 'koiosProviderVia' takes any
-transport, which is how the tests serve recorded answers.
+The module exports the constructor and its configuration and nothing else:
+the transport that carries a request to Koios, which the tests replace
+with recorded answers, is in a private sublibrary.
 -}
 module Lockness.Koios
-    ( -- * The provider
-      koiosProvider
-    , koiosProviderVia
-
-      -- * Configuration
+    ( koiosProvider
     , Config (..)
     , defaultConfig
-
-      -- * The transport
-    , Transport (..)
-    , HttpRequest (..)
-    , HttpMethod (..)
-    , HttpResponse (..)
     ) where
 
 import Lockness.Koios.Http (httpTransport)
@@ -39,12 +29,6 @@ import Lockness.Koios.Provider
     ( Config (..)
     , defaultConfig
     , koiosProviderVia
-    )
-import Lockness.Koios.Transport
-    ( HttpMethod (..)
-    , HttpRequest (..)
-    , HttpResponse (..)
-    , Transport (..)
     )
 import Lockness.Seam.Provider (Provider)
 
