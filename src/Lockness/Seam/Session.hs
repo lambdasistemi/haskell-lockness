@@ -211,26 +211,40 @@ the scope of 'openSession' has ended.
 -}
 data Seam (p :: Profile) = Seam
     { seamId :: Text
+    -- ^ the session the reads belong to
     , seamNetwork :: Network
+    -- ^ the network of the session
     , seamWalksLineage :: Bool
     -- ^ whether a @lineage@ answer may go beyond the first link
     , profileOf :: SProfile p
+    -- ^ the profile of the provider, as a value
     , seamBound :: BindingOf p
     , outputs :: OutputsRequest -> Reading (OutputsAnswerOf p)
+    -- ^ the outputs operation
     , protocolParameters
         :: ProtocolParametersRequest
         -> Reading (ProtocolParametersAnswerOf p)
+    -- ^ the protocol-parameters operation
     , tip :: TipRequest -> Reading TipAnswer
+    -- ^ the tip operation
     , networkTime
         :: Objects.NetworkTimeRequest -> Reading (NetworkTimeAnswerOf p)
+    -- ^ the network-time operation
     , servedNetwork :: ServedNetworkRequest -> Reading ServedNetworkAnswer
+    -- ^ the served-network operation
     , scriptRegistered
         :: ScriptRegisteredRequest -> Reading ScriptRegisteredAnswer
+    -- ^ the script-registered operation
     , mintRecord :: MintRecordRequest -> Reading MintRecordAnswer
+    -- ^ the mint-record operation
     , history :: HistoryRequest -> Reading HistoryAnswer
+    -- ^ the history operation
     , inclusion :: InclusionRequest -> Reading InclusionAnswer
+    -- ^ the inclusion operation
     , transactions :: TransactionsRequest -> Reading TransactionsAnswer
+    -- ^ the transactions operation
     , lineage :: LineageRequest -> Reading LineageAnswer
+    -- ^ the lineage operation
     }
 
 -- | The point of a session, when its profile binds points.

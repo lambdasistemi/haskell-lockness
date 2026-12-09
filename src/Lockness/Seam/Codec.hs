@@ -139,13 +139,17 @@ import Lockness.Seam.Objects
 -- Errors, codecs and received objects
 
 -- | Why a byte string is not an object of the format.
-newtype DecodeError = DecodeError Text
+newtype DecodeError
+    = -- | The constructor of the decode error type.
+      DecodeError Text
     deriving stock (Eq, Show)
 
 -- | An object with the bytes it was decoded from.
 data Received a = Received
     { receivedValue :: a
+    -- ^ the value decoded
     , receivedBytes :: ByteString
+    -- ^ the bytes it was decoded from, as received
     }
     deriving stock (Eq, Show)
 
@@ -733,26 +737,32 @@ outputQueryC = Codec enc dec
             ("all-of", [qs]) -> QueryAllOf <$> codecFromTerm queries qs
             _ -> failWith ("not an output query: " <> tag)
 
+-- | the codec of the request of the outputs operation
 outputsRequestCodec :: Codec OutputsRequest
 outputsRequestCodec =
     record $
         fixed "operation" textC "outputs"
             *> (OutputsRequest <$> required "query" outputsQuery outputQueryC)
 
+-- | the codec of the request of the protocolParameters operation
 protocolParametersRequestCodec :: Codec ProtocolParametersRequest
 protocolParametersRequestCodec =
     operationOnly "protocol-parameters" ProtocolParametersRequest
 
+-- | the codec of the request of the tip operation
 tipRequestCodec :: Codec TipRequest
 tipRequestCodec = operationOnly "tip" TipRequest
 
+-- | the codec of the request of the networkTime operation
 networkTimeRequestCodec :: Codec NetworkTimeRequest
 networkTimeRequestCodec = operationOnly "network-time" NetworkTimeRequest
 
+-- | the codec of the request of the servedNetwork operation
 servedNetworkRequestCodec :: Codec ServedNetworkRequest
 servedNetworkRequestCodec =
     operationOnly "served-network" ServedNetworkRequest
 
+-- | the codec of the request of the scriptRegistered operation
 scriptRegisteredRequestCodec :: Codec ScriptRegisteredRequest
 scriptRegisteredRequestCodec =
     record $
@@ -761,12 +771,14 @@ scriptRegisteredRequestCodec =
                     <$> required "script" scriptRegisteredScript scriptHashC
                )
 
+-- | the codec of the request of the mintRecord operation
 mintRecordRequestCodec :: Codec MintRecordRequest
 mintRecordRequestCodec =
     record $
         fixed "operation" textC "mint-record"
             *> (MintRecordRequest <$> required "asset" mintRecordAsset assetC)
 
+-- | the codec of the request of the history operation
 historyRequestCodec :: Codec HistoryRequest
 historyRequestCodec =
     record $
@@ -777,6 +789,7 @@ historyRequestCodec =
                     <*> optional "through-height" historyThroughHeight word64C
                )
 
+-- | the codec of the request of the inclusion operation
 inclusionRequestCodec :: Codec InclusionRequest
 inclusionRequestCodec =
     record $
@@ -785,6 +798,7 @@ inclusionRequestCodec =
                     <$> required "tx-ids" inclusionTxIds (nonEmptyC txIdC)
                )
 
+-- | the codec of the request of the transactions operation
 transactionsRequestCodec :: Codec TransactionsRequest
 transactionsRequestCodec =
     record $
@@ -793,6 +807,7 @@ transactionsRequestCodec =
                     <$> required "tx-ids" transactionsTxIds (nonEmptyC txIdC)
                )
 
+-- | the codec of the request of the lineage operation
 lineageRequestCodec :: Codec LineageRequest
 lineageRequestCodec =
     record $
@@ -888,10 +903,12 @@ witnessed evidence = optional "witness" id (nonEmptyC evidence)
 unwitnessed :: RecordCodec () ()
 unwitnessed = pure ()
 
+-- | the codec of the answer of the outputs operation
 outputsAnswerCodec :: Codec OutputsAnswer
 outputsAnswerCodec =
     answerRecord "outputs" (listC outputEntryC) (witnessed treeEvidenceC)
 
+-- | the codec of the answer of the protocolParameters operation
 protocolParametersAnswerCodec :: Codec ProtocolParametersAnswer
 protocolParametersAnswerCodec =
     answerRecord
@@ -908,6 +925,7 @@ tipValueC =
             <*> required "height" tipHeight word64C
             <*> required "block-time" tipBlockTime word64C
 
+-- | the codec of the answer of the tip operation
 tipAnswerCodec :: Codec TipAnswer
 tipAnswerCodec = answerRecord "tip" tipValueC unwitnessed
 
@@ -936,6 +954,7 @@ networkTimeC =
             <$> required "system-start" systemStart word64C
             <*> required "eras" systemEras (nonEmptyC eraSummaryC)
 
+-- | the codec of the answer of the networkTime operation
 networkTimeAnswerCodec :: Codec NetworkTimeAnswer
 networkTimeAnswerCodec =
     answerRecord
@@ -943,9 +962,11 @@ networkTimeAnswerCodec =
         networkTimeC
         (witnessed eraHistoryEvidenceC)
 
+-- | the codec of the answer of the servedNetwork operation
 servedNetworkAnswerCodec :: Codec ServedNetworkAnswer
 servedNetworkAnswerCodec = answerRecord "served-network" networkC unwitnessed
 
+-- | the codec of the answer of the scriptRegistered operation
 scriptRegisteredAnswerCodec :: Codec ScriptRegisteredAnswer
 scriptRegisteredAnswerCodec =
     answerRecord "script-registered" boolC unwitnessed
@@ -958,6 +979,7 @@ mintRecordC =
             <*> required "spent" mintSpent (listC txInputC)
             <*> required "supply" mintSupply word64C
 
+-- | the codec of the answer of the mintRecord operation
 mintRecordAnswerCodec :: Codec MintRecordAnswer
 mintRecordAnswerCodec =
     answerRecord "mint-record" (nullable mintRecordC) unwitnessed
@@ -973,6 +995,7 @@ historyBlockC =
                 blockTransactions
                 (nonEmptyC historicalTxC)
 
+-- | the codec of the answer of the history operation
 historyAnswerCodec :: Codec HistoryAnswer
 historyAnswerCodec =
     answerRecord "history" (listC historyBlockC) unwitnessed
@@ -998,14 +1021,17 @@ inclusionResultC = Codec enc dec
             ("not-found", []) -> Right NotFound
             _ -> failWith ("not an inclusion result: " <> tag)
 
+-- | the codec of the answer of the inclusion operation
 inclusionAnswerCodec :: Codec InclusionAnswer
 inclusionAnswerCodec =
     answerRecord "inclusion" (nonEmptyC inclusionResultC) unwitnessed
 
+-- | the codec of the answer of the transactions operation
 transactionsAnswerCodec :: Codec TransactionsAnswer
 transactionsAnswerCodec =
     answerRecord "transactions" (nonEmptyC txMaterialC) unwitnessed
 
+-- | the codec of the answer of the lineage operation
 lineageAnswerCodec :: Codec LineageAnswer
 lineageAnswerCodec =
     answerRecord "lineage" (listC txMaterialC) unwitnessed
@@ -1249,6 +1275,7 @@ operationNameText = \case
     OperationTransactions -> "transactions"
     OperationLineage -> "lineage"
 
+-- | the codec of the unavailablePoint refusal
 unavailablePointRefusalCodec :: Codec UnavailablePointRefusal
 unavailablePointRefusalCodec =
     record $
@@ -1258,6 +1285,7 @@ unavailablePointRefusalCodec =
                     <*> required "point" unavailablePoint chainPointC
                )
 
+-- | the codec of the sessionEnded refusal
 sessionEndedRefusalCodec :: Codec SessionEndedRefusal
 sessionEndedRefusalCodec =
     record $
@@ -1266,6 +1294,7 @@ sessionEndedRefusalCodec =
                     <$> required "session-id" endedSessionId textC
                )
 
+-- | the codec of the wrongNetwork refusal
 wrongNetworkRefusalCodec :: Codec WrongNetworkRefusal
 wrongNetworkRefusalCodec =
     record $
@@ -1275,6 +1304,7 @@ wrongNetworkRefusalCodec =
                     <*> required "served" wrongServed networkC
                )
 
+-- | the codec of the notCovered refusal
 notCoveredRefusalCodec :: Codec NotCoveredRefusal
 notCoveredRefusalCodec =
     record $
@@ -1286,6 +1316,7 @@ notCoveredRefusalCodec =
                         (enumC operationNameText)
                )
 
+-- | the codec of the unavailable refusal
 unavailableRefusalCodec :: Codec UnavailableRefusal
 unavailableRefusalCodec =
     record $
@@ -1332,7 +1363,10 @@ refusalCodec = union "refusal" enc table
 -- Objects by rule name
 
 -- | A decoded object of any rule.
-data AnyObject = forall a. AnyObject (Codec a) (Received a)
+data AnyObject
+    = -- | A decoded object with the codec that decoded it.
+      forall a.
+        AnyObject (Codec a) (Received a)
 
 type RuleDecoder = ByteString -> Either DecodeError AnyObject
 

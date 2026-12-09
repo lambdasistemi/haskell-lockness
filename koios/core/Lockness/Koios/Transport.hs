@@ -21,30 +21,47 @@ import Data.ByteString (ByteString)
 import Data.Text (Text)
 
 -- | The HTTP method of a request.
-data HttpMethod = Get | Post
+data HttpMethod
+    = -- | A get request.
+      Get
+    | -- | A post request, with a JSON body.
+      Post
     deriving stock (Eq, Ord, Show)
 
 -- | One request: the path below the base URL, its query and its JSON body.
-data HttpRequest = HttpRequest
-    { httpMethod :: HttpMethod
-    , httpPath :: Text
+data HttpRequest
+    = -- | The constructor of the http request type.
+      HttpRequest
+      { httpMethod :: HttpMethod
+    -- ^ get or post
+      , httpPath :: Text
     -- ^ with its leading slash
-    , httpQuery :: [(Text, Text)]
-    , httpBody :: Maybe Value
-    }
+      , httpQuery :: [(Text, Text)]
+    -- ^ the query parameters
+      , httpBody :: Maybe Value
+    -- ^ the JSON body of a post
+      }
     deriving stock (Eq, Show)
 
 -- | One raw answer: status, headers with lower-case names, and body.
-data HttpResponse = HttpResponse
-    { httpStatus :: Int
-    , httpHeaders :: [(Text, Text)]
-    , httpResponseBody :: ByteString
-    }
+data HttpResponse
+    = -- | The constructor of the http response type.
+      HttpResponse
+      { httpStatus :: Int
+    -- ^ the status code
+      , httpHeaders :: [(Text, Text)]
+    -- ^ the headers
+      , httpResponseBody :: ByteString
+    -- ^ the body, as received
+      }
     deriving stock (Eq, Show)
 
 {- | A transport: the answer to one request, or the reason there is none
 (connection, timeout, a cut-off body).
 -}
-newtype Transport = Transport
-    { transportSend :: HttpRequest -> IO (Either Text HttpResponse)
-    }
+newtype Transport
+    = -- | The constructor of the transport type.
+      Transport
+      { transportSend :: HttpRequest -> IO (Either Text HttpResponse)
+    -- ^ the answer to one request, or why there is none
+      }

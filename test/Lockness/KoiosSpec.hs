@@ -1,14 +1,8 @@
 module Lockness.KoiosSpec (spec) where
 
-import Codec.CBOR.Read (deserialiseFromBytes)
-import Codec.CBOR.Term (Term (..), decodeTerm)
 import Control.Exception (ErrorCall (..), throwIO)
 import Control.Monad (forM_, unless, void, when)
-import Data.Aeson
-    ( Value (..)
-    , eitherDecodeFileStrict'
-    , eitherDecodeStrict'
-    )
+import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
@@ -19,20 +13,26 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Either (fromLeft)
 import Data.IORef (readIORef, writeIORef)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (fromMaybe)
-import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Vector qualified as V
 import Data.Word (Word64)
 import Lockness.Koios qualified as Public
+import Lockness.Koios.Harness
+import Lockness.Koios.HistorySpec qualified as HistorySpec
 import Lockness.Koios.Http (httpTransport)
+import Lockness.Koios.LineageSpec qualified as LineageSpec
+import Lockness.Koios.MintRecordSpec qualified as MintRecordSpec
+import Lockness.Koios.NetworkTimeSpec qualified as NetworkTimeSpec
 import Lockness.Koios.Oracle
+import Lockness.Koios.ProtocolParametersSpec qualified as ProtocolParametersSpec
 import Lockness.Koios.Provider
     ( Config (..)
+    , PinnedNetworkTime (..)
     , defaultConfig
     , koiosProviderVia
     )
+import Lockness.Koios.ScriptRegisteredSpec qualified as ScriptRegisteredSpec
 import Lockness.Koios.Scripted
 import Lockness.Koios.Surface (inScope)
 import Lockness.Koios.Transport
@@ -40,18 +40,10 @@ import Lockness.Koios.Transport
     , HttpResponse (..)
     , Transport (..)
     )
-import Lockness.Seam.Codec
-    ( answerCodec
-    , decode
-    , encode
-    , receivedValue
-    )
 import Lockness.Seam.Objects
 import Lockness.Seam.Provider (Exchange (..), Provider (..))
-import System.FilePath ((</>))
 import Test.Hspec
-    ( Expectation
-    , Spec
+    ( Spec
     , after_
     , describe
     , expectationFailure
@@ -59,23 +51,6 @@ import Test.Hspec
     , runIO
     , shouldBe
     )
-
--- | The recordings of the preprod network.
-fixtureDirectory :: FilePath
-fixtureDirectory = "test/fixtures/koios/preprod"
-
-preprod :: Network
-preprod = Network 1
-
--- | Pages of 20 rows, as the recordings were made.
-configured :: Config
-configured =
-    (defaultConfig preprod "https://koios.invalid")
-        { configPageSize = 20
-        }
-
-latest :: Acquisition
-latest = Acquisition{acquireNetwork = preprod, acquireAt = AtLatest}
 
 spec :: Spec
 spec = after_ assertNoUnrecordedRequest $ describe "Lockness.Koios" $ do
@@ -94,6 +69,12 @@ spec = after_ assertNoUnrecordedRequest $ describe "Lockness.Koios" $ do
         describe "collateral return" collateralReturn
         describe "format" (format recordings)
         describe "queries" (queries recordings)
+        ProtocolParametersSpec.spec recordings
+        NetworkTimeSpec.spec recordings
+        ScriptRegisteredSpec.spec recordings
+        MintRecordSpec.spec recordings
+        HistorySpec.spec recordings
+        LineageSpec.spec recordings
     describe "surface" surface
 
 -- | A request no recording answered fails the example that made it.
@@ -106,37 +87,6 @@ assertNoUnrecordedRequest = do
 
 -- ---------------------------------------------------------------------
 -- A provider over recordings
-
-data Opened = Opened
-    { openedSession :: Session
-    , openedExchange :: Exchange
-    , openedRequests :: IO [HttpRequest]
-    }
-
-providerOver :: Transport -> IO Provider
-providerOver transport =
-    koiosProviderVia transport configured
-        >>= either (fail . T.unpack) pure
-
-openOver :: [Recording] -> IO Opened
-openOver recordings = do
-    (transport, seen) <- scriptedTransport recordings
-    provider <- providerOver transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (session, exchange) -> pure (Opened session exchange seen)
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
-
--- | An exchange over a transport given by its answering function.
-exchangeOver
-    :: (HttpRequest -> IO (Either Text HttpResponse)) -> IO Exchange
-exchangeOver answer = do
-    (transport, _) <- replying answer
-    provider <- providerOver transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (_, exchange) -> pure exchange
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
 
 -- ---------------------------------------------------------------------
 -- G3.1 declaration
@@ -202,6 +152,7 @@ namedPoint recordings = do
 
 readsOf :: [Recording] -> Spec
 readsOf recordings = do
+    pinned <- runIO NetworkTimeSpec.loadPinned
     it "opens an unbound session" $ do
         Opened{openedSession} <- openOver recordings
         sessionBinding openedSession `shouldBe` Unbound
@@ -240,35 +191,40 @@ readsOf recordings = do
                 (TransactionsRequest (txIdC8c5 :| []))
         fmap answerSession material `shouldBe` Right session
     it
-        "refuses the operations of the second half as not-covered, without asking Koios"
+        "answers the five operations of the second half that Koios covers with the id of its session and no witness"
         $ do
-            Opened{openedExchange, openedRequests} <- openOver recordings
-            let covered operation =
-                    Left (RefuseNotCovered (NotCoveredRefusal operation))
-                anAsset = Asset (PolicyId policy8ac9) (AssetName "")
-            a <-
+            Opened{openedSession, openedExchange} <-
+                openWith
+                    configured
+                        { configNetworkTime = Just (PinnedNetworkTime preprod pinned)
+                        }
+                    recordings
+            let session = sessionId openedSession
+                fresh = asset7c58
+            parameters <-
                 exchangeProtocolParameters openedExchange ProtocolParametersRequest
-            void a `shouldBe` covered OperationProtocolParameters
-            b <- exchangeNetworkTime openedExchange NetworkTimeRequest
-            void b `shouldBe` covered OperationNetworkTime
-            c <-
+            fmap answerSession parameters `shouldBe` Right session
+            fmap answerWitness parameters `shouldBe` Right Nothing
+            roundTrips (AnswerProtocolParameters <$> parameters)
+            time <- exchangeNetworkTime openedExchange NetworkTimeRequest
+            fmap answerSession time `shouldBe` Right session
+            fmap answerWitness time `shouldBe` Right Nothing
+            roundTrips (AnswerNetworkTime <$> time)
+            registered <-
                 exchangeScriptRegistered
                     openedExchange
-                    (ScriptRegisteredRequest (ScriptHash (BS.replicate 28 0)))
-            void c `shouldBe` covered OperationScriptRegistered
-            d <- exchangeMintRecord openedExchange (MintRecordRequest anAsset)
-            void d `shouldBe` covered OperationMintRecord
-            e <-
-                exchangeHistory
-                    openedExchange
-                    (HistoryRequest anAsset Nothing Nothing)
-            void e `shouldBe` covered OperationHistory
-            f <-
+                    (ScriptRegisteredRequest scriptRegistered)
+            fmap answerSession registered `shouldBe` Right session
+            roundTrips (AnswerScriptRegistered <$> registered)
+            minted <- exchangeMintRecord openedExchange (MintRecordRequest fresh)
+            fmap answerSession minted `shouldBe` Right session
+            roundTrips (AnswerMintRecord <$> minted)
+            lineage <-
                 exchangeLineage
                     openedExchange
                     (LineageRequest (TxInput txIdC8c5 0) [])
-            void f `shouldBe` covered OperationLineage
-            openedRequests >>= (`shouldBe` [])
+            fmap answerSession lineage `shouldBe` Right session
+            roundTrips (AnswerLineage <$> lineage)
     it "answers a Koios failure with unavailable and its reason" $ do
         exchange <- exchangeOver (\_ -> pure (Left "connection refused"))
         tip <- exchangeTip exchange TipRequest
@@ -492,44 +448,8 @@ outputCase recordings (Case name query file) = it name $ do
     fmap answerWitness answer `shouldBe` Right Nothing
     roundTrips (AnswerOutputs <$> answer)
 
-{- | The output an input names: its bytes cut out of the recorded creating
-transaction by the oracle.
--}
-expectedEntry :: [Recording] -> TxInput -> OutputEntry
-expectedEntry recordings input@(TxInput (TxId txid) index) =
-    OutputEntry
-        { entryInput = input
-        , entryOutput = Output (outputSlices body !! fromIntegral index)
-        }
-  where
-    body = sliceBody (sliceTransaction (cborOf recordings txid))
-
-cborOf :: [Recording] -> ByteString -> ByteString
-cborOf recordings txid =
-    hexBytes
-        ( fromMaybe
-            (error ("no recorded transaction " <> T.unpack (hexText txid)))
-            (recordedTransaction recordings (hexText txid))
-        )
-
-materialOf :: [Recording] -> TxId -> TxMaterial
-materialOf recordings (TxId txid) =
-    TxMaterial
-        { txBody = TransactionBody (sliceBody parts)
-        , txWitnesses = WitnessSet (sliceWitnesses parts)
-        , txAuxiliary = AuxiliaryData <$> sliceAuxiliary parts
-        , txValid = sliceValid parts
-        }
-  where
-    parts = sliceTransaction (cborOf recordings txid)
-
 -- ---------------------------------------------------------------------
 -- Expected values
-
-expectedJson :: FilePath -> IO Value
-expectedJson name =
-    eitherDecodeFileStrict' (fixtureDirectory </> "expected" </> name)
-        >>= either fail pure
 
 expectedInputs :: FilePath -> IO [TxInput]
 expectedInputs name = do
@@ -558,122 +478,6 @@ inclusionOf = \case
                 (number "confirmations" v)
     other -> error ("inclusionOf " <> show other)
 
-rowsOf :: ByteString -> [Value]
-rowsOf body = case eitherDecodeStrict' body of
-    Right (Array v) -> V.toList v
-    _ -> []
-
-textField :: Text -> Value -> Text
-textField key (Object o) | Just (String s) <- KM.lookup (Key.fromText key) o = s
-textField key _ = error ("no text field " <> T.unpack key)
-
-number :: Text -> Value -> Word64
-number key (Object o)
-    | Just (Number n) <- KM.lookup (Key.fromText key) o
-    , Just w <- toBoundedInteger n =
-        w
-number key _ = error ("no number field " <> T.unpack key)
-
--- ---------------------------------------------------------------------
--- The codec
-
--- | An answer, encoded and decoded again, is the same answer.
-roundTrips :: Either Refusal Answer -> Expectation
-roundTrips = \case
-    Left refusal -> expectationFailure (show refusal)
-    Right answer -> do
-        let bytes = encode answerCodec answer
-        case decode answerCodec bytes of
-            Right received -> receivedValue received `shouldBe` answer
-            Left e -> expectationFailure (show e)
-        witnessKeys bytes `shouldBe` Right 0
-
-{- | How many times the encoded answer holds a map key "witness", at the top
-of the answer or anywhere inside it. A layer-zero provider never carries one.
--}
-witnessKeys :: ByteString -> Either String Int
-witnessKeys bytes =
-    case deserialiseFromBytes decodeTerm (LBS.fromStrict bytes) of
-        Left e -> Left (show e)
-        Right (_, term) -> Right (count term)
-  where
-    count = \case
-        TMap pairs -> sum [keyCount k + count k + count v | (k, v) <- pairs]
-        TMapI pairs -> sum [keyCount k + count k + count v | (k, v) <- pairs]
-        TList xs -> sum (map count xs)
-        TListI xs -> sum (map count xs)
-        TTagged _ t -> count t
-        _ -> 0
-    keyCount = \case
-        TString "witness" -> 1
-        TStringI "witness" -> 1
-        _ -> 0
-
--- ---------------------------------------------------------------------
--- Things the recordings name
-
-txId9c82, txIdE8f6, txIdC8c5, txIdEc79, txIdZero :: TxId
-txId9c82 =
-    hexTxId
-        "9c823210f66bafdacb067e974324d582d1f95fadf7ce72bd53ef9365ee287635"
-txIdE8f6 =
-    hexTxId
-        "e8f6921d3f3ed0d8b1f4a1f1b171fb181b5373665eae2af9412f041e97f7a2ff"
-txIdC8c5 =
-    hexTxId
-        "c8c5be03023b828cffd1dc623b345c3ef061f73b0d7ddb1b8b4d924d2a1c57a3"
-txIdEc79 =
-    hexTxId
-        "ec79c9dd851e09cd2f93806b414d9f07d2a18562ae745939577377fc40ef02ad"
-txIdZero =
-    hexTxId
-        "0000000000000000000000000000000000000000000000000000000000000000"
-
-hexTxId :: Text -> TxId
-hexTxId = TxId . hexBytes
-
-policy8ac9 :: ByteString
-policy8ac9 = hexBytes "8ac9562f5fb6be9b9b913ae2ad2cc1d9e038f7f7039256f1ac9f7a62"
-
-policy8ac9Id :: PolicyId
-policy8ac9Id = PolicyId policy8ac9
-
-assetBb41 :: Asset
-assetBb41 =
-    Asset
-        policy8ac9Id
-        ( AssetName
-            ( hexBytes
-                "bb41081f54d9c2cad883dbefe690affb0db49cff800e7574822fd1f57d76e778"
-            )
-        )
-
-scriptC05d, scriptA93d, scriptNone :: ScriptHash
-scriptC05d =
-    ScriptHash
-        (hexBytes "7c58a200ab88798562d98e3223dff44d27e2be29b18387c1b1bd450c")
-scriptA93d =
-    ScriptHash
-        (hexBytes "4d31c0bffb84f13bc885c4ccd55e70eab8cdb0e9a36a64115eafd0e3")
-scriptNone = ScriptHash (BS.replicate 28 0)
-
-address483f, address70fd, addressEmpty :: Address
-address483f =
-    Address
-        ( bech32Bytes
-            "addr_test1vp9nyjxd4pg6u5me3n379yu5kqy723uu5g5n96edt8m66ugf49x2v"
-        )
-address70fd =
-    Address
-        ( bech32Bytes
-            "addr_test1wzzgcnajyue9szkgn73z5h2emj3c67p09msxx9anyumwcfg9479va"
-        )
-addressEmpty =
-    Address
-        ( bech32Bytes
-            "addr_test1vrm7e5nmgm9yul7dsl7l6v6ate6lpjjjnq6wqvkz0tpcweghrtrk6"
-        )
-
 -- ---------------------------------------------------------------------
 -- G3.7 surface
 
@@ -695,6 +499,10 @@ surface = do
                        , ("configBaseUrl", True)
                        , ("configPageSize", True)
                        , ("configPageCeiling", True)
+                       , ("configNetworkTime", True)
+                       , ("PinnedNetworkTime", True)
+                       , ("pinnedNetwork", True)
+                       , ("pinnedTime", True)
                        , ("koiosProviderVia", False)
                        , ("Transport", False)
                        , ("transportSend", False)
@@ -754,54 +562,6 @@ exposedModules body = case break (isKey key) body of
 
 -- ---------------------------------------------------------------------
 -- Repairs: what a read refuses, instead of serving
-
-unavailableWith :: Text -> Either Refusal a -> Expectation
-unavailableWith part = \case
-    Left (RefuseUnavailable (UnavailableRefusal reason))
-        | part `T.isInfixOf` reason -> pure ()
-        | otherwise ->
-            expectationFailure
-                ("reason without " <> show part <> ": " <> T.unpack reason)
-    Left other -> expectationFailure (show other)
-    Right _ -> expectationFailure "answered"
-
-exchangeVia :: Transport -> IO Exchange
-exchangeVia transport = do
-    provider <- providerOver transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (_, exchange) -> pure exchange
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
-
--- | The recorded row of a transaction, edited.
-editedRow :: [Recording] -> Text -> (Value -> Value) -> ByteString
-editedRow recordings txid edit =
-    case recordedBody recordings (cborRequest [txid]) of
-        Just body ->
-            LBS.toStrict
-                (Aeson.encode (Array (V.fromList (edit <$> rowsOf body))))
-        Nothing -> error "no recorded transaction"
-
-withField :: Text -> Value -> Value -> Value
-withField key new = \case
-    Object o -> Object (KM.insert (Key.fromText key) new o)
-    other -> other
-
-jsonResponse :: ByteString -> HttpResponse
-jsonResponse = HttpResponse 200 [("content-range", "0-0/*")]
-
-{- | Answers the tx_cbor request of one transaction with given bytes, the
-other requests from the recordings.
--}
-answeringCbor
-    :: [Recording]
-    -> Text
-    -> ByteString
-    -> HttpRequest
-    -> IO (Either Text HttpResponse)
-answeringCbor recordings txid body request
-    | request == cborRequest [txid] = pure (Right (jsonResponse body))
-    | otherwise = transportSend (transportOver recordings) request
 
 {- | A transaction row that names one transaction and holds the CBOR of
 another is refused, wherever the transaction is used.

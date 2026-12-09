@@ -8,9 +8,10 @@ Provenance: these files are ported unchanged from the recordings of
 lambdasistemi/singular at `7d2baa053`
 (`offchain/test/fixtures/koios/preprod/`), licence Apache-2.0 on both sides,
 recorded from the Koios preprod service on 2026-10-04 and 2026-10-29 (the
-`recorded_at` field of each file). Three recordings of Singular's directory
-that serve the second half of the Koios backend (protocol parameters, asset
-history, transaction details) are not ported yet.
+`recorded_at` field of each file). The recordings that serve the second half
+of the Koios backend are ported the same way: `cli_protocol_params`,
+`account_info` (three stake addresses), `asset_info` (two assets) and one
+`tx_info`.
 
 Recorded here, not ported: `asset_utxos-8ac9562f-both-names.json`, the
 `asset_utxos` answer for the two assets of policy `8ac9562f…` that the policy

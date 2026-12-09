@@ -13,6 +13,7 @@ network magic, confirmations, the block of a transaction).
 module Lockness.Koios.Wire
     ( -- * Requests
       tipRequest
+    , cliProtocolParamsRequest
     , genesisRequest
     , addressUtxosRequest
     , assetUtxosRequest
@@ -22,6 +23,9 @@ module Lockness.Koios.Wire
     , txCborRequest
     , txStatusRequest
     , outputOrder
+    , accountInfoRequest
+    , assetInfoRequest
+    , txInfoRequest
 
       -- * Rows
     , UtxoRow (..)
@@ -34,6 +38,12 @@ module Lockness.Koios.Wire
     , decodeCborRows
     , StatusRow (..)
     , decodeStatusRows
+    , AccountRow (..)
+    , decodeAccountRows
+    , AssetRow (..)
+    , decodeAssetRows
+    , TxInfoRow (..)
+    , decodeTxInfoRows
     ) where
 
 import Data.Aeson
@@ -48,6 +58,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base16 qualified as Base16
 import Data.Maybe (fromMaybe)
+import Data.Scientific (base10Exponent, isInteger)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -86,6 +97,10 @@ outputOrder = "tx_hash.asc,tx_index.asc"
 -- | The chain tip.
 tipRequest :: HttpRequest
 tipRequest = get "/tip" []
+
+-- | The protocol parameters in force, in the node's own JSON form.
+cliProtocolParamsRequest :: HttpRequest
+cliProtocolParamsRequest = get "/cli_protocol_params" []
 
 -- | The genesis of the network the service indexes.
 genesisRequest :: HttpRequest
@@ -145,6 +160,32 @@ txStatusRequest :: [ByteString] -> HttpRequest
 txStatusRequest ids =
     post "/tx_status" (object ["_tx_hashes" .= map hex ids])
 
+-- | The account of a stake address, given as its bech32 text.
+accountInfoRequest :: Text -> HttpRequest
+accountInfoRequest address =
+    post "/account_info" (object ["_stake_addresses" .= [address]])
+
+-- | The latest minting transaction and the supply of an asset.
+assetInfoRequest :: ByteString -> ByteString -> HttpRequest
+assetInfoRequest policy name =
+    post
+        "/asset_info"
+        (object ["_asset_list" .= [[hex policy, hex name]]])
+
+-- | The transactions with their inputs and outputs resolved as JSON.
+txInfoRequest :: [ByteString] -> HttpRequest
+txInfoRequest ids =
+    post
+        "/tx_info"
+        ( object
+            [ "_assets" .= True
+            , "_bytecode" .= True
+            , "_inputs" .= True
+            , "_scripts" .= True
+            , "_tx_hashes" .= map hex ids
+            ]
+        )
+
 -- ---------------------------------------------------------------------
 -- Rows
 
@@ -163,13 +204,19 @@ rows decoder = \case
     _ -> Left "not a list"
 
 -- | An output of a listing: its transaction and index, and whether it is spent.
-data UtxoRow = UtxoRow
-    { utxoTx :: ByteString
-    , utxoIndex :: Word64
-    , utxoSpent :: Bool
-    }
+data UtxoRow
+    = -- | The constructor of the utxo row type.
+      UtxoRow
+      { utxoTx :: ByteString
+    -- ^ the transaction that created the output
+      , utxoIndex :: Word64
+    -- ^ the position of the output
+      , utxoSpent :: Bool
+    -- ^ whether the output is spent
+      }
     deriving stock (Eq, Show)
 
+-- | The rows of an output listing.
 decodeUtxoRows :: [Value] -> Either Text [UtxoRow]
 decodeUtxoRows = traverse (either (Left . T.pack) Right . parseEither row)
   where
@@ -188,14 +235,21 @@ decodeAssetNames =
         )
 
 -- | The tip row.
-data TipRow = TipRow
-    { tipRowHash :: ByteString
-    , tipRowSlot :: Word64
-    , tipRowHeight :: Word64
-    , tipRowTime :: Word64
-    }
+data TipRow
+    = -- | The constructor of the tip row type.
+      TipRow
+      { tipRowHash :: ByteString
+    -- ^ the block hash
+      , tipRowSlot :: Word64
+    -- ^ the absolute slot
+      , tipRowHeight :: Word64
+    -- ^ the block height
+      , tipRowTime :: Word64
+    -- ^ the block time, in seconds
+      }
     deriving stock (Eq, Show)
 
+-- | The first row of a tip answer.
 decodeTip :: Value -> Either Text TipRow
 decodeTip body = do
     list <- rows row body
@@ -220,14 +274,21 @@ decodeNetworkMagic body = do
         _ -> Left "Koios states no network magic"
 
 -- | A transaction as the service holds it: where, and its CBOR.
-data CborRow = CborRow
-    { cborTx :: ByteString
-    , cborBlock :: ByteString
-    , cborSlot :: Word64
-    , cborBytes :: ByteString
-    }
+data CborRow
+    = -- | The constructor of the cbor row type.
+      CborRow
+      { cborTx :: ByteString
+    -- ^ the transaction id
+      , cborBlock :: ByteString
+    -- ^ the block hash
+      , cborSlot :: Word64
+    -- ^ the absolute slot of the block
+      , cborBytes :: ByteString
+    -- ^ the CBOR of the transaction
+      }
     deriving stock (Eq, Show)
 
+-- | The rows of a @tx_cbor@ answer.
 decodeCborRows :: Value -> Either Text [CborRow]
 decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
     CborRow
@@ -237,14 +298,87 @@ decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
         <*> (o .: "cbor" >>= fromHex)
 
 -- | Confirmations of a transaction; none when it is not on the chain.
-data StatusRow = StatusRow
-    { statusTx :: ByteString
-    , statusConfirmations :: Maybe Word64
-    }
+data StatusRow
+    = -- | The constructor of the status row type.
+      StatusRow
+      { statusTx :: ByteString
+    -- ^ the transaction id
+      , statusConfirmations :: Maybe Word64
+    -- ^ the confirmations, when the transaction is on the chain
+      }
     deriving stock (Eq, Show)
 
+-- | The rows of a @tx_status@ answer.
 decodeStatusRows :: Value -> Either Text [StatusRow]
 decodeStatusRows = rows $ withObject "tx_status" $ \o ->
     StatusRow
         <$> (o .: "tx_hash" >>= fromHex)
         <*> o .:? "num_confirmations"
+
+-- | An account as the service holds it: its address and registration.
+data AccountRow
+    = -- | The constructor of the account row type.
+      AccountRow
+      { accountAddress :: Text
+    -- ^ the stake address
+      , accountStatus :: Text
+    -- ^ the registration status as Koios states it
+      }
+    deriving stock (Eq, Show)
+
+-- | The rows of an @account_info@ answer; none for an unknown address.
+decodeAccountRows :: Value -> Either Text [AccountRow]
+decodeAccountRows = rows $ withObject "account_info" $ \o ->
+    AccountRow <$> o .: "stake_address" <*> o .: "status"
+
+{- | An asset as the service holds it: its identity, its latest minting
+transaction and its current supply.
+-}
+data AssetRow
+    = -- | The constructor of the asset row type.
+      AssetRow
+      { assetRowPolicy :: ByteString
+    -- ^ the policy of the asset
+      , assetRowName :: ByteString
+    -- ^ the name of the asset
+      , assetMintingTx :: ByteString
+    -- ^ the latest minting transaction
+      , assetSupply :: Integer
+    -- ^ the current supply
+      }
+    deriving stock (Eq, Show)
+
+-- | The rows of an @asset_info@ answer; none for an unknown asset.
+decodeAssetRows :: Value -> Either Text [AssetRow]
+decodeAssetRows = rows $ withObject "asset_info" $ \o ->
+    AssetRow
+        <$> (o .: "policy_id" >>= fromHex)
+        <*> (o .: "asset_name" >>= fromHex)
+        <*> (o .: "minting_tx_hash" >>= fromHex)
+        <*> (o .: "total_supply" >>= supply)
+  where
+    supply = \case
+        String t | [(n, "")] <- reads (T.unpack t) -> pure n
+        Number n | isInteger n, base10Exponent n <= 40 -> pure (truncate n)
+        _ -> fail "the supply is not a whole number"
+
+-- | A transaction as @tx_info@ lists it: its id and the outputs it spends.
+data TxInfoRow
+    = -- | The constructor of the tx info row type.
+      TxInfoRow
+      { infoTx :: ByteString
+    -- ^ the transaction id
+      , infoInputs :: [(ByteString, Word64)]
+    -- ^ the references of the outputs it spends
+      }
+    deriving stock (Eq, Show)
+
+-- | The rows of a @tx_info@ answer.
+decodeTxInfoRows :: Value -> Either Text [TxInfoRow]
+decodeTxInfoRows = rows $ withObject "tx_info" $ \o ->
+    TxInfoRow
+        <$> (o .: "tx_hash" >>= fromHex)
+        <*> (o .: "inputs" >>= traverse input)
+  where
+    input = withObject "input" $ \i ->
+        (,) <$> (i .: "tx_hash" >>= fromHex) <*> i .: "tx_index"

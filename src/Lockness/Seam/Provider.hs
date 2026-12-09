@@ -50,39 +50,55 @@ import Lockness.Seam.Objects
 {- | A provider: the operation that opens a session. The session it answers
 with declares what the provider can do.
 -}
-newtype Provider = Provider
-    { providerAcquire
-        :: Acquisition
-        -> IO (Either Refusal (Session, Exchange))
-    }
+newtype Provider
+    = -- | The constructor of the provider type.
+      Provider
+      { providerAcquire
+            :: Acquisition
+            -> IO (Either Refusal (Session, Exchange))
+    -- ^ opens a session, or refuses
+      }
 
 {- | The operations of one acquired session, and the release of the
 session. Each operation answers or refuses.
 -}
-data Exchange = Exchange
-    { exchangeOutputs
-        :: OutputsRequest -> IO (Either Refusal OutputsAnswer)
-    , exchangeProtocolParameters
-        :: ProtocolParametersRequest
-        -> IO (Either Refusal ProtocolParametersAnswer)
-    , exchangeTip :: TipRequest -> IO (Either Refusal TipAnswer)
-    , exchangeNetworkTime
-        :: NetworkTimeRequest -> IO (Either Refusal NetworkTimeAnswer)
-    , exchangeServedNetwork
-        :: ServedNetworkRequest -> IO (Either Refusal ServedNetworkAnswer)
-    , exchangeScriptRegistered
-        :: ScriptRegisteredRequest
-        -> IO (Either Refusal ScriptRegisteredAnswer)
-    , exchangeMintRecord
-        :: MintRecordRequest -> IO (Either Refusal MintRecordAnswer)
-    , exchangeHistory
-        :: HistoryRequest -> IO (Either Refusal HistoryAnswer)
-    , exchangeInclusion
-        :: InclusionRequest -> IO (Either Refusal InclusionAnswer)
-    , exchangeTransactions
-        :: TransactionsRequest -> IO (Either Refusal TransactionsAnswer)
-    , exchangeLineage
-        :: LineageRequest -> IO (Either Refusal LineageAnswer)
-    , exchangeRelease :: IO ()
+data Exchange
+    = -- | The constructor of the exchange type.
+      Exchange
+      { exchangeOutputs
+            :: OutputsRequest -> IO (Either Refusal OutputsAnswer)
+    -- ^ the outputs operation
+      , exchangeProtocolParameters
+            :: ProtocolParametersRequest
+            -> IO (Either Refusal ProtocolParametersAnswer)
+    -- ^ the protocol-parameters operation
+      , exchangeTip :: TipRequest -> IO (Either Refusal TipAnswer)
+    -- ^ the tip operation
+      , exchangeNetworkTime
+            :: NetworkTimeRequest -> IO (Either Refusal NetworkTimeAnswer)
+    -- ^ the network-time operation
+      , exchangeServedNetwork
+            :: ServedNetworkRequest -> IO (Either Refusal ServedNetworkAnswer)
+    -- ^ the served-network operation
+      , exchangeScriptRegistered
+            :: ScriptRegisteredRequest
+            -> IO (Either Refusal ScriptRegisteredAnswer)
+    -- ^ the script-registered operation
+      , exchangeMintRecord
+            :: MintRecordRequest -> IO (Either Refusal MintRecordAnswer)
+    -- ^ the mint-record operation
+      , exchangeHistory
+            :: HistoryRequest -> IO (Either Refusal HistoryAnswer)
+    -- ^ the history operation
+      , exchangeInclusion
+            :: InclusionRequest -> IO (Either Refusal InclusionAnswer)
+    -- ^ the inclusion operation
+      , exchangeTransactions
+            :: TransactionsRequest -> IO (Either Refusal TransactionsAnswer)
+    -- ^ the transactions operation
+      , exchangeLineage
+            :: LineageRequest -> IO (Either Refusal LineageAnswer)
+    -- ^ the lineage operation
+      , exchangeRelease :: IO ()
     -- ^ called once, when the session is over
-    }
+      }

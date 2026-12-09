@@ -39,4 +39,5 @@ ci:
     nix run --quiet .#unit-tests
     nix run --quiet .#lint
     nix run --quiet .#cabal-check
+    nix run --quiet .#haddock
     nix develop --quiet -c cabal build all -O0
