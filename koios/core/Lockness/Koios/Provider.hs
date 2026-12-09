@@ -52,7 +52,6 @@ import Lockness.Koios.Config
     , configFault
     , defaultConfig
     )
-import Lockness.Koios.History (assetHistory)
 import Lockness.Koios.Parameters (decodeProtocolParameters)
 import Lockness.Koios.Read
 import Lockness.Koios.Time (genesisFault)
@@ -183,10 +182,7 @@ exchange transport config session =
             answering AnswerMintRecord $ do
                 record <- mintRecord transport asset
                 pure (OperationAnswer session record ())
-        , exchangeHistory = \(HistoryRequest asset from through) ->
-            answering AnswerHistory $ do
-                blocks <- assetHistory transport config asset from through
-                pure (OperationAnswer session blocks ())
+        , exchangeHistory = \_ -> notCovered OperationHistory
         , exchangeInclusion = \(InclusionRequest ids) ->
             answering AnswerInclusion $ do
                 results <- inclusion transport config ids

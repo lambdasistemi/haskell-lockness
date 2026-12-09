@@ -8,7 +8,9 @@ A 'Provider' that reads the chain from a Koios service and answers with
 exactly the Lockness objects. It declares layer zero: a session is never
 bound to a point, no answer carries a witness, and no lineage is walked.
 
-Every operation of the format is served. A request Koios cannot cover is
+Every operation of the format but history is served; history is answered
+@not-covered@ because Koios's listing of an asset cannot be shown to name every
+transaction of a block that touches it. A request Koios cannot cover is
 answered @not-covered@ by name: a Byron address query, a transaction or a
 creating transaction Koios does not return, and the network time when the
 configuration pins no era history. Koios cannot serve a consistent snapshot,

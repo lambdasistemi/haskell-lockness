@@ -191,7 +191,7 @@ readsOf recordings = do
                 (TransactionsRequest (txIdC8c5 :| []))
         fmap answerSession material `shouldBe` Right session
     it
-        "answers the six operations of the second half with the id of its session and no witness"
+        "answers the five operations of the second half that Koios covers with the id of its session and no witness"
         $ do
             Opened{openedSession, openedExchange} <-
                 openWith
@@ -219,12 +219,6 @@ readsOf recordings = do
             minted <- exchangeMintRecord openedExchange (MintRecordRequest fresh)
             fmap answerSession minted `shouldBe` Right session
             roundTrips (AnswerMintRecord <$> minted)
-            history <-
-                exchangeHistory
-                    openedExchange
-                    (HistoryRequest assetBb41 Nothing Nothing)
-            fmap answerSession history `shouldBe` Right session
-            roundTrips (AnswerHistory <$> history)
             lineage <-
                 exchangeLineage
                     openedExchange

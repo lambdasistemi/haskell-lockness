@@ -115,16 +115,3 @@ jq -n --slurpfile a asset_info-dadb6aeb4ee15277.json --slurpfile t tx_info-50d55
     spent: ($tx.inputs|map("\(.tx_hash)#\(.tx_index)")),
     supply: ($asset.total_supply|tonumber)}' > $out/mint-record.json
 
-# History of the asset of asset_txs-8569...: one entry per block height, with
-# the point of the block from the recorded tx_cbor answers of its transactions.
-jq -s '
-  (map(select(.request.call == "tx_cbor") | (.answer.body|fromjson|.[]?))
-   | map({key: .tx_hash, value: {slot: .absolute_slot, hash: .block_hash, height: .block_height}})
-   | from_entries) as $at
-  | (map(select(.request.call == "asset_txs" and .request.query[0][1] != ""))
-     | .[0].answer.body | fromjson) as $rows
-  | [ $rows | group_by(.block_height)[]
-      | {height: .[0].block_height,
-         slot: $at[.[0].tx_hash].slot,
-         "block-hash": $at[.[0].tx_hash].hash,
-         txs: (map(.tx_hash) | sort)} ]' tx_cbor-*.json asset_txs-8569a108d583aa5b.json > $out/history-bb41.json

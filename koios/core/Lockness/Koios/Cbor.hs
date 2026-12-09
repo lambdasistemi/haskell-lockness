@@ -15,33 +15,27 @@ module Lockness.Koios.Cbor
     , splitTransaction
     , Outputs (..)
     , bodyOutputs
-    , bodyReferences
-    , outputHolds
     ) where
 
 import Codec.CBOR.Decoding
     ( Decoder
     , TokenType (..)
     , decodeBreakOr
-    , decodeBytes
     , decodeListLenOf
     , decodeListLenOrIndef
     , decodeMapLenOrIndef
-    , decodeTag
     , decodeWord
-    , decodeWord64
     , peekByteOffset
     , peekTokenType
     )
 import Codec.CBOR.Read (deserialiseFromBytes)
-import Codec.CBOR.Term (Term (..), decodeTerm)
+import Codec.CBOR.Term (decodeTerm)
 import Control.Monad (replicateM, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Word (Word64)
 
 -- | A byte range of the input: start and end offsets.
 type Span = (Int, Int)
@@ -159,85 +153,3 @@ bodyOutputs body = do
             Just 1 -> (\spans -> [Regular spans]) <$> members
             Just 16 -> (\span' -> [CollateralReturn span']) <$> item
             _ -> [] <$ void decodeTerm
-
-{- | The output references a transaction body lists under a key: 0 for its
-inputs, 13 for its collateral inputs, 18 for its reference inputs. Each is a
-transaction id and an index, in the order the body lists them; a set may be
-wrapped in a tag. A body without the key lists none.
--}
-bodyReferences
-    :: Int -> ByteString -> Either Text [(ByteString, Word64)]
-bodyReferences key body = do
-    found <- run entries body
-    case found of
-        [] -> Right []
-        [refs] -> Right refs
-        _ -> Left "the body lists the same references twice"
-  where
-    entries = do
-        n <- decodeMapLenOrIndef
-        concat <$> maybe (untilBreak entry) (`replicateM` entry) n
-    entry = do
-        k <-
-            peekTokenType >>= \case
-                TypeUInt -> Just <$> decodeWord
-                _ -> Nothing <$ void decodeTerm
-        if k == Just (fromIntegral key)
-            then (: []) <$> references
-            else [] <$ void decodeTerm
-    references = do
-        peekTokenType >>= \case
-            TypeTag -> void decodeTag
-            _ -> pure ()
-        n <- decodeListLenOrIndef
-        maybe (untilBreak reference) (`replicateM` reference) n
-    reference = do
-        decodeListLenOf 2
-        (,) <$> decodeBytes <*> decodeWord64
-
-{- | Whether an output holds a non-zero quantity of an asset. The output is
-read as the ledger writes it, an array or a map whose value is a coin or a
-coin with a multi-asset map; nothing is encoded.
--}
-outputHolds
-    :: ByteString -> ByteString -> ByteString -> Either Text Bool
-outputHolds policy name output = do
-    term <- run decodeTerm output
-    value <- case term of
-        TList (_ : v : _) -> Right v
-        TListI (_ : v : _) -> Right v
-        TMap pairs -> entry pairs
-        TMapI pairs -> entry pairs
-        _ -> Left "not an output"
-    Right $ case value of
-        TList [_, assets] -> inAssets assets
-        TListI [_, assets] -> inAssets assets
-        _ -> False
-  where
-    entry pairs = case [v | (k, v) <- pairs, isOne k] of
-        [v] -> Right v
-        _ -> Left "an output without one value"
-    isOne = \case
-        TInt 1 -> True
-        TInteger 1 -> True
-        _ -> False
-    inAssets assets =
-        or
-            [ nonZero quantity
-            | (p, names) <- pairsOf assets
-            , bytesOf p == Just policy
-            , (n, quantity) <- pairsOf names
-            , bytesOf n == Just name
-            ]
-    pairsOf = \case
-        TMap pairs -> pairs
-        TMapI pairs -> pairs
-        _ -> []
-    bytesOf = \case
-        TBytes b -> Just b
-        TBytesI b -> Just (LBS.toStrict b)
-        _ -> Nothing
-    nonZero = \case
-        TInt q -> q /= 0
-        TInteger q -> q /= 0
-        _ -> True

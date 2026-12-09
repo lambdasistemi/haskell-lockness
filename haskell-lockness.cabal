@@ -91,7 +91,6 @@ library koios-core
     Lockness.Koios.Cbor
     Lockness.Koios.Client
     Lockness.Koios.Config
-    Lockness.Koios.History
     Lockness.Koios.Http
     Lockness.Koios.Parameters
     Lockness.Koios.Provider

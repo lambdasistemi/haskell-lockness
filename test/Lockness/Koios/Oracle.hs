@@ -18,7 +18,6 @@ module Lockness.Koios.Oracle
     , TxSlices (..)
     , sliceTransaction
     , outputSlices
-    , inputReferences
     , bodyHash
 
       -- * Addresses
@@ -35,7 +34,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
-import Data.Word (Word64, Word8)
+import Data.Word (Word8)
 
 -- | The bytes of a hexadecimal text.
 hexBytes :: Text -> ByteString
@@ -178,28 +177,3 @@ bech32Bytes text = BS.pack (regroup 0 0 (map value payload))
         acc' = (acc `shiftL` 5) .|. v
         bits' = bits + 5
     regroup _ _ [] = []
-
-{- | The output references a transaction body lists under a key: 0 for the
-inputs, 13 for the collateral inputs, 18 for the reference inputs. Each is
-a transaction id and an index; the list is in the order of the body.
--}
-inputReferences :: Int -> ByteString -> [(ByteString, Word64)]
-inputReferences key body = case [ value
-                                | (k, value) <- pairs (members body 0)
-                                , slice body k == BS.pack [fromIntegral key]
-                                ] of
-    [(s, _)] -> map reference (members body (untagged s))
-    _ -> []
-  where
-    pairs (k : v : rest) = (k, v) : pairs rest
-    pairs _ = []
-    -- a set may be wrapped in a tag
-    untagged p
-        | headMajor (headAt body p) == 6 = p + headLength (headAt body p)
-        | otherwise = p
-    reference (s, _) = case members body s of
-        [(ts, te), (is, _)] ->
-            ( BS.drop (headLength (headAt body ts)) (slice body (ts, te))
-            , maybe 0 fromIntegral (headArgument (headAt body is))
-            )
-        _ -> error "inputReferences: not a reference"

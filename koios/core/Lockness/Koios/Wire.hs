@@ -26,8 +26,6 @@ module Lockness.Koios.Wire
     , accountInfoRequest
     , assetInfoRequest
     , txInfoRequest
-    , assetTxsRequest
-    , historyOrder
 
       -- * Rows
     , UtxoRow (..)
@@ -46,8 +44,6 @@ module Lockness.Koios.Wire
     , decodeAssetRows
     , TxInfoRow (..)
     , decodeTxInfoRows
-    , AssetTxRow (..)
-    , decodeAssetTxRows
     ) where
 
 import Data.Aeson
@@ -176,20 +172,6 @@ assetInfoRequest policy name =
         "/asset_info"
         (object ["_asset_list" .= [[hex policy, hex name]]])
 
--- | Every transaction that included the asset, with the height of its block.
-assetTxsRequest :: ByteString -> ByteString -> HttpRequest
-assetTxsRequest policy name =
-    get
-        "/asset_txs"
-        [ ("_asset_policy", hex policy)
-        , ("_asset_name", hex name)
-        , ("_history", "true")
-        ]
-
--- | The order of the listing of an asset: by block height, then transaction.
-historyOrder :: Text
-historyOrder = "block_height.asc,tx_hash.asc"
-
 -- | The transactions with their inputs and outputs resolved as JSON.
 txInfoRequest :: [ByteString] -> HttpRequest
 txInfoRequest ids =
@@ -301,8 +283,6 @@ data CborRow
     -- ^ the block hash
       , cborSlot :: Word64
     -- ^ the absolute slot of the block
-      , cborHeight :: Maybe Word64
-    -- ^ the height of the block, when stated
       , cborBytes :: ByteString
     -- ^ the CBOR of the transaction
       }
@@ -315,7 +295,6 @@ decodeCborRows = rows $ withObject "tx_cbor" $ \o ->
         <$> (o .: "tx_hash" >>= fromHex)
         <*> (o .: "block_hash" >>= fromHex)
         <*> o .: "absolute_slot"
-        <*> o .:? "block_height"
         <*> (o .: "cbor" >>= fromHex)
 
 -- | Confirmations of a transaction; none when it is not on the chain.
@@ -403,27 +382,3 @@ decodeTxInfoRows = rows $ withObject "tx_info" $ \o ->
   where
     input = withObject "input" $ \i ->
         (,) <$> (i .: "tx_hash" >>= fromHex) <*> i .: "tx_index"
-
--- | A transaction of an asset's listing and the height of its block.
-data AssetTxRow
-    = -- | The constructor of the asset tx row type.
-      AssetTxRow
-      { assetTxId :: ByteString
-    -- ^ the transaction id
-      , assetTxHeight :: Word64
-    -- ^ the height of its block
-      }
-    deriving stock (Eq, Show)
-
--- | The rows of an @asset_txs@ listing.
-decodeAssetTxRows :: [Value] -> Either Text [AssetTxRow]
-decodeAssetTxRows =
-    traverse
-        ( either (Left . T.pack) Right
-            . parseEither
-                ( withObject "asset_txs" $ \o ->
-                    AssetTxRow
-                        <$> (o .: "tx_hash" >>= fromHex)
-                        <*> o .: "block_height"
-                )
-        )
