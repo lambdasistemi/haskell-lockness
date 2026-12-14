@@ -30,6 +30,7 @@ import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse
+    , RequestBody (..)
     , Transport (..)
     )
 import Lockness.Seam.Objects
@@ -81,7 +82,7 @@ cliRequest =
         { httpMethod = Get
         , httpPath = "/cli_protocol_params"
         , httpQuery = []
-        , httpBody = Nothing
+        , httpBody = NoBody
         }
 
 recordedObject :: [Recording] -> Value

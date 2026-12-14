@@ -26,6 +26,7 @@ module Lockness.Koios.Wire
     , accountInfoRequest
     , assetInfoRequest
     , txInfoRequest
+    , submitTxRequest
 
       -- * Rows
     , UtxoRow (..)
@@ -67,6 +68,7 @@ import Data.Word (Word64)
 import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
+    , RequestBody (..)
     )
 
 get :: Text -> [(Text, Text)] -> HttpRequest
@@ -75,7 +77,7 @@ get path query =
         { httpMethod = Get
         , httpPath = path
         , httpQuery = query
-        , httpBody = Nothing
+        , httpBody = NoBody
         }
 
 post :: Text -> Value -> HttpRequest
@@ -84,7 +86,7 @@ post path body =
         { httpMethod = Post
         , httpPath = path
         , httpQuery = []
-        , httpBody = Just body
+        , httpBody = JsonBody body
         }
 
 hex :: ByteString -> Text
@@ -185,6 +187,10 @@ txInfoRequest ids =
             , "_tx_hashes" .= map hex ids
             ]
         )
+
+-- | The submission of a signed transaction: its CBOR bytes, as given.
+submitTxRequest :: ByteString -> HttpRequest
+submitTxRequest _ = error "submitTxRequest: not written"
 
 -- ---------------------------------------------------------------------
 -- Rows

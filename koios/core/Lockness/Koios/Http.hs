@@ -28,6 +28,7 @@ import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse (..)
+    , RequestBody (..)
     , Transport (..)
     )
 import Network.HTTP.Client qualified as H
@@ -74,11 +75,18 @@ httpTransport base = case H.parseRequest (T.unpack base) of
                     Post -> "POST"
                 , H.requestHeaders =
                     (hAccept, "application/json")
-                        : [(hContentType, "application/json") | Just _ <- [httpBody request]]
+                        : [(hContentType, "application/json") | hasBody (httpBody request)]
                             <> [ ("prefer", "count=exact")
                                | Just _ <- [lookup "limit" (httpQuery request)]
                                ]
                 , H.requestBody =
-                    maybe mempty (H.RequestBodyLBS . encode) (httpBody request)
+                    bodyOf (httpBody request)
                 , H.responseTimeout = H.responseTimeoutMicro 20000000
                 }
+    hasBody = \case
+        NoBody -> False
+        _ -> True
+    bodyOf = \case
+        NoBody -> mempty
+        JsonBody value -> H.RequestBodyLBS (encode value)
+        CborBody bytes -> H.RequestBodyBS bytes

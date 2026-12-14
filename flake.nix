@@ -61,6 +61,7 @@
 
         allChecks = import ./nix/checks.nix {
           inherit pkgs components lockness;
+          plan = project.plan-nix;
           ghc = project.shell.ghc;
           src = ./.;
         };

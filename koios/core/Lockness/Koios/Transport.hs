@@ -13,6 +13,7 @@ module Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse (..)
+    , RequestBody (..)
     , Transport (..)
     ) where
 
@@ -24,11 +25,21 @@ import Data.Text (Text)
 data HttpMethod
     = -- | A get request.
       Get
-    | -- | A post request, with a JSON body.
+    | -- | A post request, with a body.
       Post
     deriving stock (Eq, Ord, Show)
 
--- | One request: the path below the base URL, its query and its JSON body.
+-- | What a request carries after its headers.
+data RequestBody
+    = -- | No body.
+      NoBody
+    | -- | A JSON value.
+      JsonBody Value
+    | -- | CBOR bytes, sent as given.
+      CborBody ByteString
+    deriving stock (Eq, Show)
+
+-- | One request: the path below the base URL, its query and its body.
 data HttpRequest
     = -- | The constructor of the http request type.
       HttpRequest
@@ -38,8 +49,8 @@ data HttpRequest
     -- ^ with its leading slash
       , httpQuery :: [(Text, Text)]
     -- ^ the query parameters
-      , httpBody :: Maybe Value
-    -- ^ the JSON body of a post
+      , httpBody :: RequestBody
+    -- ^ the body of a post
       }
     deriving stock (Eq, Show)
 

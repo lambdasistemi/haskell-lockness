@@ -33,6 +33,7 @@ import Lockness.Koios.Scripted
 import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
+    , RequestBody (..)
     , Transport (..)
     )
 import Lockness.Seam.Objects
@@ -372,7 +373,7 @@ genesisRequest =
         { httpMethod = Get
         , httpPath = "/genesis"
         , httpQuery = []
-        , httpBody = Nothing
+        , httpBody = NoBody
         }
 
 -- | An exchange over the recordings with the genesis answer edited.
