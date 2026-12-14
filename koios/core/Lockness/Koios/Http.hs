@@ -18,7 +18,11 @@ a 3xx answer is the answer, because following one would send the request
 again, to another place and, for a submission, a second time. A failure to
 connect, a timeout or a cut-off body is the reason there is no answer. A
 body of JSON is sent with the content type of JSON, a body of CBOR bytes
-as they are with @application/cbor@. A request that carries a @limit@ (a
+as they are with @application/cbor@. When the configuration names a token file, its token is read once, when the
+transport is built, and every request carries it as
+@Authorization: Bearer@; a file that cannot be read, is empty or holds a
+character that is not visible ASCII is refused with a reason that names the
+file and never the token. A request that carries a @limit@ (a
 page of a listing) asks for the exact row total with @Prefer: count=exact@.
 -}
 module Lockness.Koios.Http
@@ -27,8 +31,11 @@ module Lockness.Koios.Http
 
 import Control.Exception (try)
 import Data.Aeson (encode)
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.CaseInsensitive qualified as CI
+import Data.Functor ((<&>))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -45,21 +52,30 @@ import Network.HTTP.Client.TLS
     ( newTlsManager
     , tlsManagerSettings
     )
-import Network.HTTP.Types (hAccept, hContentType, statusCode)
+import Network.HTTP.Types
+    ( hAccept
+    , hAuthorization
+    , hContentType
+    , statusCode
+    )
+import System.IO.Error (ioeGetErrorType)
 
 -- | The transport over the Koios service of a configuration.
 httpTransport :: Config -> IO (Either Text Transport)
 httpTransport config = case H.parseRequest (T.unpack base) of
     Nothing -> pure (Left ("not a base URL: " <> base))
-    Just _ -> do
-        queries <- newTlsManager
-        submissions <-
-            H.newManager
-                tlsManagerSettings{H.managerRetryableException = const False}
-        pure (Right (Transport (send queries submissions)))
+    Just _ ->
+        readToken (configTokenFile config) >>= \case
+            Left reason -> pure (Left reason)
+            Right bearer -> do
+                queries <- newTlsManager
+                submissions <-
+                    H.newManager
+                        tlsManagerSettings{H.managerRetryableException = const False}
+                pure (Right (Transport (send bearer queries submissions)))
   where
     base = configBaseUrl config
-    send queries submissions request = do
+    send bearer queries submissions request = do
         let manager = case httpBody request of
                 CborBody _ -> submissions
                 _ -> queries
@@ -70,7 +86,7 @@ httpTransport config = case H.parseRequest (T.unpack base) of
                 answered <-
                     try
                         ( H.httpLbs
-                            (prepare request url)
+                            (prepare bearer request url)
                             manager
                         )
                 pure $ case answered of
@@ -85,7 +101,7 @@ httpTransport config = case H.parseRequest (T.unpack base) of
                                     ]
                                 , httpResponseBody = LBS.toStrict (H.responseBody response)
                                 }
-    prepare request url =
+    prepare bearer request url =
         H.setQueryString
             [ (TE.encodeUtf8 k, Just (TE.encodeUtf8 v))
             | (k, v) <- httpQuery request
@@ -96,9 +112,10 @@ httpTransport config = case H.parseRequest (T.unpack base) of
                     Post -> "POST"
                 , H.requestHeaders =
                     (hAccept, "application/json")
-                        : [ (hContentType, contentType)
-                          | Just contentType <- [contentTypeOf (httpBody request)]
-                          ]
+                        : [(hAuthorization, "Bearer " <> token) | Just token <- [bearer]]
+                            <> [ (hContentType, contentType)
+                               | Just contentType <- [contentTypeOf (httpBody request)]
+                               ]
                             <> [ ("prefer", "count=exact")
                                | Just _ <- [lookup "limit" (httpQuery request)]
                                ]
@@ -115,3 +132,36 @@ httpTransport config = case H.parseRequest (T.unpack base) of
         NoBody -> mempty
         JsonBody value -> H.RequestBodyLBS (encode value)
         CborBody bytes -> H.RequestBodyBS bytes
+
+{- | The token of a configuration, read once: the bytes of the file without
+the white space around them. A file that cannot be read, that is empty after
+stripping, or that holds a byte that is not a visible ASCII character is
+refused with a reason that names the file and never holds the token.
+-}
+readToken :: Maybe FilePath -> IO (Either Text (Maybe ByteString))
+readToken Nothing = pure (Right Nothing)
+readToken (Just file) =
+    try (BS.readFile file) <&> \case
+        Left e ->
+            Left
+                ( "the token file "
+                    <> name
+                    <> " cannot be read: "
+                    <> T.pack (show (ioeGetErrorType e))
+                )
+        Right bytes
+            | BS.null token ->
+                Left ("the token file " <> name <> " is empty")
+            | not (BS.all visible token) ->
+                Left
+                    ( "the token file "
+                        <> name
+                        <> " holds a character that is not visible ASCII"
+                    )
+            | otherwise -> Right (Just token)
+          where
+            token = BS.dropWhileEnd white (BS.dropWhile white bytes)
+  where
+    name = T.pack file
+    white byte = byte == 0x20 || (byte >= 0x09 && byte <= 0x0d)
+    visible byte = byte >= 0x21 && byte <= 0x7e
