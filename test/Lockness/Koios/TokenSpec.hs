@@ -15,9 +15,10 @@ module Lockness.Koios.TokenSpec
     ) where
 
 import Control.Exception (bracket)
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, void, when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as BC
+import Data.Either (fromLeft)
 import Data.Text qualified as T
 import Lockness.Koios qualified as Live
 import Lockness.Koios.Harness (latest, preprod)
@@ -65,7 +66,7 @@ spec = describe "the token file (Submit)" $ do
                     transport <- liveTransport (withFile file base)
                     _ <- transportSend transport tipRequest
                     received <- seen
-                    fmap (authorizationOf) received
+                    fmap authorizationOf received
                         `shouldBe` [Just "Bearer tok3n-of-a-read"]
         it "sends the token with a read of the provider" $
             withToken "tok3n-of-a-provider" $ \file ->
@@ -75,7 +76,7 @@ spec = describe "the token file (Submit)" $ do
                             =<< Live.koiosProvider (withFile file base)
                     acquired <- providerAcquire provider latest
                     case acquired of
-                        Right (_, exchange) -> () <$ exchangeTip exchange TipRequest
+                        Right (_, exchange) -> void (exchangeTip exchange TipRequest)
                         Left refusal -> expectationFailure (show refusal)
                     received <- seen
                     received `shouldSatisfy` (not . null)
@@ -145,9 +146,9 @@ spec = describe "the token file (Submit)" $ do
             $ \(name, content) -> it ("when it " <> name) $
                 withTokenPath content $ \file -> do
                     let config = withFile file "https://koios.invalid/api/v1"
-                    provided <- either id (const "built") <$> Live.koiosProvider config
-                    submitted <- either id (const "built") <$> koiosSubmitter config
-                    transported <- either id (const "built") <$> httpTransport config
+                    provided <- fromLeft "built" <$> Live.koiosProvider config
+                    submitted <- fromLeft "built" <$> koiosSubmitter config
+                    transported <- fromLeft "built" <$> httpTransport config
                     forM_ [provided, submitted, transported] $ \reason -> do
                         reason `shouldSatisfy` T.isInfixOf (T.pack file)
                         reason `shouldSatisfy` (not . T.isInfixOf "SECRET")
@@ -161,8 +162,8 @@ spec = describe "the token file (Submit)" $ do
                     (withFile file "https://koios.invalid/api/v1")
                         { Live.configPageSize = 0
                         }
-            provided <- either id (const "built") <$> Live.koiosProvider config
-            submitted <- either id (const "built") <$> koiosSubmitter config
+            provided <- fromLeft "built" <$> Live.koiosProvider config
+            submitted <- fromLeft "built" <$> koiosSubmitter config
             submitted `shouldBe` provided
             provided `shouldBe` "the page size must be positive"
   where
@@ -194,7 +195,7 @@ withToken content = withTokenPath (Just content)
 exist, removed afterwards.
 -}
 withTokenPath :: Maybe ByteString -> (FilePath -> IO a) -> IO a
-withTokenPath content action = bracket make removeIfThere action
+withTokenPath content = bracket make removeIfThere
   where
     make = do
         directory <- getTemporaryDirectory
