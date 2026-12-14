@@ -89,7 +89,39 @@ just format            # fourmolu, cabal-fmt, nixfmt
 just ci                # the six commands the CI jobs run
 ```
 
-CI runs `nix flake check`, `nix run .#unit-tests`, `nix run .#lint`, `nix run .#cabal-check`, `nix run .#haddock` (every export of the library and its Koios sublibrary has Haddock) and `nix develop -c cabal build all -O0`.
+CI runs `nix flake check` (which includes the dependency closure check, see Submission), `nix run .#unit-tests`, `nix run .#lint`, `nix run .#cabal-check`, `nix run .#haddock` (every export of the library and its Koios sublibrary has Haddock) and `nix develop -c cabal build all -O0`.
+
+## Submission
+
+As the author of a program that writes to the chain, hand a signed transaction's CBOR bytes to one submitter and learn one of three things: it was accepted, with its transaction id; the ledger refused it, with the node's rejection as given; or the outcome is not known, with the reason. After an accepted submission, find the transaction with the existing `inclusion` read and the id the submitter returned.
+
+`Lockness.Submit` is the interface, beside the read seam and outside its data format and operations: `Submitter` is one record with one function, `submitTx :: SignedTransaction -> IO SubmitResult`. It names no Koios, node or ledger type. The Koios backend implements it in `Lockness.Koios.Submitter` (`koiosSubmitter`, over the live service, and the same configuration, HTTP client and 20 second timeout as the reads; the constructor refuses a configuration the reads refuse, with the same reason).
+
+```haskell
+submitter <- either (fail . show) pure =<< koiosSubmitter config
+result <- submitTx submitter (SignedTransaction signedBytes)
+case result of
+    Submitted txId -> ...   -- the service named the id of the body submitted
+    Rejected verdict -> ... -- the node's validation verdict, as received
+    NotKnown reason -> ...  -- ask `inclusion`; the transaction may still land
+```
+
+| Answer of the service | Result |
+|---|---|
+| none: connection, DNS, TLS, timeout, an exception of the transport | not known |
+| 2xx naming the id of the submitted body | accepted |
+| 2xx naming another id, or no readable id | not known |
+| 3xx | not known, not followed |
+| 400 whose body is the submission service's validation failure | refused, body as received |
+| 400 with any other body (the relay could not reach its node; a body that does not decode) | not known |
+| 429, 5xx, any other status | not known |
+
+- A refusal is the node's verdict and nothing else. Koios's `submittx` is the submission service `cardano-submit-api`: at status 400 its body is `{"tag":"TxSubmitFail","contents":{"tag":<command error>,...}}`, and only the command error `TxCmdTxSubmitValidationError` is a verdict on the transaction. `TxCmdTxSubmitConnectionError` (the relay cannot reach its node, [singular#415](https://github.com/lambdasistemi/singular/issues/415) and [#836](https://github.com/lambdasistemi/singular/issues/836)) and an answer that does not decode ([#873](https://github.com/lambdasistemi/singular/issues/873)) are not known: no ledger judged the transaction, so the caller goes on to check inclusion instead of abandoning it.
+- An accepted answer names the id as a JSON string (the bare hexadecimal text is read too) and is believed only when that id is the blake2b-256 hash of the body of the submitted transaction, cut out of the bytes as given; another id, or none, is not known.
+- The submission is sent once and never retried. The live transport follows no redirect, for any request: a 3xx is the answer, and not known, because a followed redirect sends the submission again ([singular#819](https://github.com/lambdasistemi/singular/issues/819)). The live transport sends a submission through an HTTP client that never resends: where a read may be resent once on a fresh connection when a pooled connection is closed before any response, a submission whose pooled connection closes before an answer is not known, and the service has received it once.
+- The bytes are sent as given, with `content-type: application/cbor`, and never re-encoded. The refusal is carried as the node's answer; decoding it into a typed ledger rejection is not done here.
+- The tests never reach Koios. The rows of the table are tests over recorded or written answers. One answer is recorded from the preprod service: the refusal of a transaction already on chain, resubmitted (`test/fixtures/koios/preprod/submittx-*.json`). An accepted answer cannot be recorded without spending: the accepted answers are written in the documented form of the service (status 202, a JSON string of the id) around a real preprod transaction, and their test names say so. A loopback listener in the tests shows that a redirected submission is sent once and is not known, and that a CBOR body is sent with its content type. The id of an accepted answer, given to the `inclusion` read over the recordings, finds the transaction.
+- No node in the closure. The package's planned dependency closure has no package of the node, ouroboros or ledger families (`cardano-ledger-*`, `cardano-node*`, `cardano-api*`, `ouroboros-*`, `cardano-protocol-tpraos`, `cardano-submit-api`, `plutus-*`). `nix run .#dependency-closure` reads the plan and fails on one of them, on an empty plan, and on a plan that misses a package the libraries use (`cborg`, `aeson`, `http-client`, `crypton`), so it cannot pass without reading the plan; `nix run .#dependency-closure-controls` runs it over plans made from the real one that it must refuse. Both run under `nix flake check`.
 
 ## License
 

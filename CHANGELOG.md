@@ -27,3 +27,13 @@
   test suite that decodes the pinned Lockness example corpus.
 - Build setup: Nix flake, package skeleton with an empty `Lockness.Seam`
   root module, a smoke test suite, and continuous integration.
+- Submission: `Lockness.Submit`, one record with one function from a signed
+  transaction's CBOR bytes to accepted (with the transaction id), refused (the
+  node's validation verdict as received) or not known (with the reason), and
+  its Koios implementation `Lockness.Koios.Submitter`. A refusal is only the
+  submission service's validation verdict; a connection error of the relay, a
+  redirect, a rate limit, a server failure and an answer that does not decode
+  are not known, and an accepted answer is believed only when it names the hash
+  of the submitted body. The live transport now follows no redirect and sends a
+  CBOR body with its content type. A new build gate check fails when the
+  planned dependency closure holds a node, ouroboros or ledger package.
