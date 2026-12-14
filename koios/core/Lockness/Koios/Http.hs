@@ -96,7 +96,9 @@ httpTransport config = case H.parseRequest (T.unpack base) of
                             HttpResponse
                                 { httpStatus = statusCode (H.responseStatus response)
                                 , httpHeaders =
-                                    [ (TE.decodeUtf8 (CI.foldedCase name), TE.decodeUtf8 value)
+                                    [ ( TE.decodeUtf8Lenient (CI.foldedCase name)
+                                      , TE.decodeUtf8Lenient value
+                                      )
                                     | (name, value) <- H.responseHeaders response
                                     ]
                                 , httpResponseBody = LBS.toStrict (H.responseBody response)

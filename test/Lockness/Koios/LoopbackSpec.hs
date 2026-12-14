@@ -132,6 +132,29 @@ spec = describe "the live transport against a loopback stand-in (Submit)" $ do
             second `shouldSatisfy` isNotKnown
             received <- seen
             length received `shouldBe` 2
+    describe "an answer with a header that is not UTF-8" $ do
+        it "is read, and a submission with it is accepted" $
+            withLoopback (withBadHeader (replying 202 (jsonString txid))) $ \base _ -> do
+                s <- submitterAt base
+                result <- submitTx s (SignedTransaction cbor)
+                result `shouldBe` Submitted (TxId txid')
+        it "gives every header of a read without failing when they are read" $
+            withLoopback (withBadHeader (replying 200 "[]")) $ \base _ -> do
+                transport <-
+                    either (fail . T.unpack) pure
+                        =<< httpTransport (defaultConfig preprod base)
+                answer <-
+                    transportSend
+                        transport
+                        HttpRequest
+                            { httpMethod = Get
+                            , httpPath = "/tip"
+                            , httpQuery = []
+                            , httpBody = NoBody
+                            }
+                case answer of
+                    Right response -> length (show (httpHeaders response)) `shouldSatisfy` (> 0)
+                    Left reason -> expectationFailure (T.unpack reason)
     describe "a read" $
         it "keeps the content type of JSON for a body of JSON" $
             withLoopback (replying 200 "[]") $ \base seen -> do
@@ -196,6 +219,12 @@ replying status body _ =
         <> BC.pack (show (BC.length body))
         <> "\r\nConnection: close\r\n\r\n"
         <> body
+
+-- | A reply with a header holding a byte that is not UTF-8 added to it.
+withBadHeader :: (Int -> ByteString) -> Int -> ByteString
+withBadHeader reply port =
+    case BC.breakSubstring "\r\n" (reply port) of
+        (statusLine, rest) -> statusLine <> "\r\nX-Bad: \xff\xfe" <> rest
 
 -- | The accepted answer, on a connection that stays open.
 keptAlive :: ByteString

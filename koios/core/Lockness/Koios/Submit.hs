@@ -26,6 +26,7 @@ import Control.Exception
     ( SomeAsyncException (..)
     , SomeException
     , displayException
+    , evaluate
     , fromException
     , throwIO
     , try
@@ -63,10 +64,16 @@ koiosSubmitterVia transport config = pure $ case configFault config of
 
 submit :: Transport -> SignedTransaction -> IO SubmitResult
 submit transport (SignedTransaction transaction) = do
+    -- The result is evaluated inside the boundary: an answer whose failure
+    -- is deferred (a header, the body, the response itself) fails here, not
+    -- in the caller that inspects the result.
     answered <-
-        try (transportSend transport (submitTxRequest transaction))
+        try
+            ( transportSend transport (submitTxRequest transaction)
+                >>= evaluate . classifySubmission transaction
+            )
     case answered of
-        Right answer -> pure (classifySubmission transaction answer)
+        Right result -> pure result
         Left e -> case fromException e of
             Just (SomeAsyncException _) -> throwIO e
             Nothing ->

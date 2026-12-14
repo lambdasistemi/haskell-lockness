@@ -516,6 +516,26 @@ submitter recordings = do
                 ( "an input-output failure of the transport"
                 , \_ -> ioError (userError "socket closed")
                 )
+            ,
+                ( "an answer that is not there when it is forced"
+                , \_ -> pure (error "the answer")
+                )
+            ,
+                ( "a response that fails when it is forced"
+                , \_ -> pure (Right (error "the response"))
+                )
+            ,
+                ( "a body that fails when it is forced"
+                , \_ -> pure (Right (HttpResponse 202 [] (error "the body")))
+                )
+            ,
+                ( "a verdict body that fails when it is forced"
+                , \_ -> pure (Right (HttpResponse 400 [] (error "the verdict")))
+                )
+            ,
+                ( "a reason that fails when it is forced"
+                , \_ -> pure (Left (error "the reason"))
+                )
             ]
         $ \(name, failing) -> it name $ do
             (s, seen) <- within failing
