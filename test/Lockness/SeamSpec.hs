@@ -53,11 +53,13 @@ import Lockness.Koios.Transport
 import Lockness.Koios.Wire
 import Lockness.KoiosSpec (exposedModules, stanzaNamed, stanzasOf)
 import Lockness.Seam
+import Lockness.Seam.Body
 import Lockness.Seam.Capability
 import Lockness.Seam.Codec
 import Lockness.Seam.Objects
 import Lockness.Seam.Provider
 import Lockness.Seam.Reader
+import Lockness.Seam.UniqueToken
 import Lockness.Submit
 import Test.Hspec (Spec, describe, it, runIO, shouldBe, shouldSatisfy)
 
