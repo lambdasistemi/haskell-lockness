@@ -60,7 +60,25 @@ let
         pkgs.jq
       ];
       text = ''
-        exit 0
+        plan=''${1:-${plan}/plan.json}
+        names=$(jq -r '.["install-plan"][] | select(.["pkg-name"] != "haskell-lockness") | .["pkg-name"]' "$plan" | sort -u)
+        if [ -z "$names" ]; then
+          echo "dependency-closure: the closure read from $plan is empty"
+          exit 1
+        fi
+        for required in aeson bytestring cborg crypton http-client text; do
+          if ! grep -qx "$required" <<<"$names"; then
+            echo "dependency-closure: the closure read from $plan misses $required, which the libraries use"
+            exit 1
+          fi
+        done
+        forbidden=$(grep -E '^(cardano-ledger-.*|cardano-node.*|cardano-api.*|ouroboros-.*|cardano-protocol-tpraos|cardano-submit-api|plutus-.*)$' <<<"$names" || true)
+        if [ -n "$forbidden" ]; then
+          echo "dependency-closure: a node, ouroboros or ledger package is in the closure:"
+          echo "$forbidden"
+          exit 1
+        fi
+        echo "dependency-closure: $(wc -l <<<"$names") packages, none of the node, ouroboros or ledger families"
       '';
     };
 
