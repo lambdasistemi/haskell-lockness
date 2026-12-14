@@ -36,4 +36,9 @@
   are not known, and an accepted answer is believed only when it names the hash
   of the submitted body. The live transport now follows no redirect and sends a
   CBOR body with its content type. A new build gate check fails when the
-  planned dependency closure holds a node, ouroboros or ledger package.
+  planned dependency closure holds a node, ouroboros or ledger package. The
+  Koios configuration gains an optional token file: its token is read once when
+  a provider or a submitter is built and sent as `Authorization: Bearer` by
+  every read and every submission, and an unreadable, empty or non-ASCII file
+  is refused with a reason that names the file and never the token. A
+  submission is never resent by the HTTP client.
