@@ -115,3 +115,16 @@ jq -n --slurpfile a asset_info-dadb6aeb4ee15277.json --slurpfile t tx_info-50d55
     spent: ($tx.inputs|map("\(.tx_hash)#\(.tx_index)")),
     supply: ($asset.total_supply|tonumber)}' > $out/mint-record.json
 
+
+# The path of the registry state token (policy 8ac9..., name bb41...), oldest
+# transaction first: for each, the output it spent and the output it created
+# that hold the token, read from the recorded tx_info answers (the mint spends
+# none). The walk is tested against this; the test never derives it.
+for f in tx_info-6222eea4cbfc7b7a.json tx_info-03933597c0fd71f2.json tx_info-c978a48652debfcf.json tx_info-33279a6d1268819b.json tx_info-c8c5be03023b828c.json; do
+  jq '.answer.body|fromjson|.[0] as $t
+      | def holds: (.asset_list // []) | any(.policy_id == "8ac9562f5fb6be9b9b913ae2ad2cc1d9e038f7f7039256f1ac9f7a62" and .asset_name == "bb41081f54d9c2cad883dbefe690affb0db49cff800e7574822fd1f57d76e778");
+        def ref: "\(.tx_hash)#\(.tx_index)";
+        {tx: $t.tx_hash,
+         spent: ([$t.inputs[] | select(holds) | ref] | first // null),
+         created: ([$t.outputs[] | select(holds) | ref] | first // null)}' "$f"
+done | jq -s . > $out/unique-token-walk.json

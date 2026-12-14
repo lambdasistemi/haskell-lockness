@@ -53,11 +53,13 @@ library
   hs-source-dirs:  src
   exposed-modules:
     Lockness.Seam
+    Lockness.Seam.Body
     Lockness.Seam.Capability
     Lockness.Seam.Codec
     Lockness.Seam.Objects
     Lockness.Seam.Provider
     Lockness.Seam.Reader
+    Lockness.Seam.UniqueToken
     Lockness.Submit
 
   build-depends:
@@ -104,22 +106,21 @@ library koios-core
     Lockness.Koios.Wire
 
   build-depends:
-    , aeson              >=2.1   && <2.3
-    , base               >=4.18  && <5
-    , base16-bytestring  >=1.0   && <1.1
-    , bytestring         >=0.11  && <0.13
-    , case-insensitive   >=1.2   && <1.3
-    , cborg              >=0.2.9 && <0.3
-    , containers         >=0.6   && <0.9
-    , crypton            >=0.34  && <2
+    , aeson              >=2.1  && <2.3
+    , base               >=4.18 && <5
+    , base16-bytestring  >=1.0  && <1.1
+    , bytestring         >=0.11 && <0.13
+    , case-insensitive   >=1.2  && <1.3
+    , containers         >=0.6  && <0.9
+    , crypton            >=0.34 && <2
     , haskell-lockness
-    , http-client        >=0.7   && <0.8
-    , http-client-tls    >=0.3   && <0.4
-    , http-types         >=0.12  && <0.13
-    , scientific         >=0.3   && <0.4
-    , text               >=2.0   && <2.2
-    , transformers       >=0.6   && <0.7
-    , vector             >=0.13  && <0.14
+    , http-client        >=0.7  && <0.8
+    , http-client-tls    >=0.3  && <0.4
+    , http-types         >=0.12 && <0.13
+    , scientific         >=0.3  && <0.4
+    , text               >=2.0  && <2.2
+    , transformers       >=0.6  && <0.7
+    , vector             >=0.13 && <0.14
 
 test-suite unit-tests
   import:         warnings
@@ -142,6 +143,8 @@ test-suite unit-tests
     Lockness.Koios.Surface
     Lockness.Koios.TokenSpec
     Lockness.KoiosSpec
+    Lockness.Seam.BodySpec
+    Lockness.Seam.Build
     Lockness.Seam.CapabilitySpec
     Lockness.Seam.CodecSpec
     Lockness.Seam.Corpus
@@ -151,6 +154,9 @@ test-suite unit-tests
     Lockness.Seam.TypeErrors
     Lockness.SeamSpec
     Lockness.SubmitSpec
+    Lockness.UniqueToken.Chain
+    Lockness.UniqueToken.Written
+    Lockness.UniqueTokenSpec
 
   build-depends:
     , aeson                        >=2.1   && <2.3
