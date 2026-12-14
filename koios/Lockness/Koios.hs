@@ -44,6 +44,6 @@ before the first read.
 -}
 koiosProvider :: Config -> IO (Either Text Provider)
 koiosProvider config =
-    httpTransport (configBaseUrl config) >>= \case
+    httpTransport config >>= \case
         Left reason -> pure (Left reason)
         Right transport -> koiosProviderVia transport config

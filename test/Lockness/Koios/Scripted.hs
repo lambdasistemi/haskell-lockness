@@ -36,6 +36,7 @@ import Data.Aeson.Types
     )
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
+import Data.ByteString.Base16 qualified as Base16
 import Data.ByteString.Lazy qualified as LBS
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.List (isSuffixOf, sort)
@@ -48,6 +49,7 @@ import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse (..)
+    , RequestBody (..)
     , Transport (..)
     )
 import System.Directory (listDirectory)
@@ -60,7 +62,7 @@ data Recording = Recording
     , recordingPath :: Text
     , recordingQuery :: [(Text, Text)]
     -- ^ in sorted order
-    , recordingBody :: Maybe Value
+    , recordingBody :: RequestBody
     , recordingResponse :: HttpResponse
     }
     deriving stock (Eq, Show)
@@ -113,8 +115,11 @@ recording = withObject "recording" $ \o -> do
         [String k, String x] -> pure (k, x)
         _ -> fail "pair"
     bodyOf = \case
-        Null -> pure Nothing
-        v -> Just <$> withObject "body" (.: "json") v
+        Null -> pure NoBody
+        v -> withObject "body" bodyIn v
+    bodyIn o = case KM.lookup "cbor" o of
+        Just (String hex) -> either fail (pure . CborBody) (Base16.decode (TE.encodeUtf8 hex))
+        _ -> JsonBody <$> o .: "json"
 
 -- | The body of the recording of a request.
 recordedBody :: [Recording] -> HttpRequest -> Maybe ByteString
@@ -149,7 +154,7 @@ cborRequest ids =
         , httpPath = "/tx_cbor"
         , httpQuery = []
         , httpBody =
-            Just
+            JsonBody
                 ( Object
                     (KM.fromList [("_tx_hashes", Array (V.fromList (map String ids)))])
                 )
@@ -197,7 +202,7 @@ transportOver rs = Transport $ \q -> case answer q of
         | httpMethod q == Post
         , httpPath q == "/tx_cbor"
         , null (httpQuery q)
-        , Just (Object o) <- httpBody q
+        , JsonBody (Object o) <- httpBody q
         , [("_tx_hashes", Array v)] <- KM.toList o
         , ids@(_ : _ : _) <-
             mapMaybe (\case String s -> Just s; _ -> Nothing) (V.toList v)

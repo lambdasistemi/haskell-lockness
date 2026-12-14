@@ -28,6 +28,7 @@ import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse (..)
+    , RequestBody (..)
     , Transport (..)
     )
 import Lockness.Seam.Objects
@@ -172,7 +173,7 @@ assetInfoRequest (Asset (PolicyId policy) (AssetName name)) =
         , httpPath = "/asset_info"
         , httpQuery = []
         , httpBody =
-            Just
+            JsonBody
                 ( Object
                     ( KM.fromList
                         [
@@ -196,7 +197,7 @@ txInfoRequest txid =
         , httpPath = "/tx_info"
         , httpQuery = []
         , httpBody =
-            Just
+            JsonBody
                 ( Object
                     ( KM.fromList
                         [ ("_assets", Bool True)

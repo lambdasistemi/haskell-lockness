@@ -22,6 +22,7 @@ import Lockness.Koios.Harness
 import Lockness.Koios.HistorySpec qualified as HistorySpec
 import Lockness.Koios.Http (httpTransport)
 import Lockness.Koios.LineageSpec qualified as LineageSpec
+import Lockness.Koios.LoopbackSpec qualified as LoopbackSpec
 import Lockness.Koios.MintRecordSpec qualified as MintRecordSpec
 import Lockness.Koios.NetworkTimeSpec qualified as NetworkTimeSpec
 import Lockness.Koios.Oracle
@@ -34,10 +35,13 @@ import Lockness.Koios.Provider
     )
 import Lockness.Koios.ScriptRegisteredSpec qualified as ScriptRegisteredSpec
 import Lockness.Koios.Scripted
+import Lockness.Koios.SubmitSpec qualified as SubmitSpec
 import Lockness.Koios.Surface (inScope)
+import Lockness.Koios.TokenSpec qualified as TokenSpec
 import Lockness.Koios.Transport
     ( HttpRequest (..)
     , HttpResponse (..)
+    , RequestBody (..)
     , Transport (..)
     )
 import Lockness.Seam.Objects
@@ -75,6 +79,10 @@ spec = after_ assertNoUnrecordedRequest $ describe "Lockness.Koios" $ do
         MintRecordSpec.spec recordings
         HistorySpec.spec recordings
         LineageSpec.spec recordings
+    describe "Lockness.Koios.Submit" $ do
+        SubmitSpec.spec recordings
+        LoopbackSpec.spec
+        TokenSpec.spec
     describe "surface" surface
 
 -- | A request no recording answered fails the example that made it.
@@ -500,6 +508,7 @@ surface = do
                        , ("configPageSize", True)
                        , ("configPageCeiling", True)
                        , ("configNetworkTime", True)
+                       , ("configTokenFile", True)
                        , ("PinnedNetworkTime", True)
                        , ("pinnedNetwork", True)
                        , ("pinnedTime", True)
@@ -513,6 +522,9 @@ surface = do
                        , ("httpPath", False)
                        , ("httpQuery", False)
                        , ("httpBody", False)
+                       , ("RequestBody", False)
+                       , ("JsonBody", False)
+                       , ("CborBody", False)
                        , ("httpStatus", False)
                        , ("httpHeaders", False)
                        , ("httpResponseBody", False)
@@ -523,9 +535,10 @@ surface = do
                        , ("single", False)
                        , ("paged", False)
                        ]
-    it "exposes exactly Lockness.Koios from the koios sublibrary" $
-        exposedModules (stanzaNamed "library koios" stanzas)
-            `shouldBe` ["Lockness.Koios"]
+    it
+        "exposes exactly Lockness.Koios and Lockness.Koios.Submitter from the koios sublibrary"
+        $ exposedModules (stanzaNamed "library koios" stanzas)
+            `shouldBe` ["Lockness.Koios", "Lockness.Koios.Submitter"]
     it "keeps the seam library free of the sublibrary" $ do
         let body = stanzaNamed "library" stanzas
         when
@@ -644,7 +657,7 @@ derivedKoios valid request = pure . Right . jsonResponse $ case httpPath request
     encodeRows = LBS.toStrict . Aeson.encode . Array . V.fromList
     object' = Object . KM.fromList . map (first Key.fromText)
     referenceIndex q = case httpBody q of
-        Just (Object o)
+        JsonBody (Object o)
             | Just (Array v) <- KM.lookup "_utxo_refs" o
             , [String ref] <- V.toList v ->
                 read (T.unpack (T.drop 1 (T.dropWhile (/= '#') ref))) :: Integer
@@ -777,7 +790,7 @@ configuration recordings = do
     it "refuses a base URL that is not one, naming it" $ do
         built <- Public.koiosProvider (defaultConfig preprod "not a url")
         fromLeft "built" built `shouldBe` "not a base URL: not a url"
-        transport <- httpTransport "not a url"
+        transport <- httpTransport (defaultConfig preprod "not a url")
         fromLeft "built" transport
             `shouldBe` "not a base URL: not a url"
     it "builds the live provider for a base URL" $

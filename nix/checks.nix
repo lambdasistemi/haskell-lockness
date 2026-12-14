@@ -6,6 +6,7 @@
   components,
   ghc,
   lockness,
+  plan,
   src,
 }:
 let
@@ -44,6 +45,96 @@ let
         HOME=$(mktemp -d)
         export HOME
         cabal check
+      '';
+    };
+
+    # The package's planned dependency closure holds no package of the node,
+    # ouroboros or ledger families. The closure is read from the plan the
+    # project resolved, a file given as the first argument for the controls.
+    # A closure that is empty, or that misses a package the libraries
+    # certainly use, is refused too: a plan that was not read must not pass.
+    dependency-closure = {
+      runtimeInputs = [
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.jq
+      ];
+      text = ''
+        plan=''${1:-${plan}/plan.json}
+        names=$(jq -r '.["install-plan"][] | select(.["pkg-name"] != "haskell-lockness") | .["pkg-name"]' "$plan" | sort -u)
+        if [ -z "$names" ]; then
+          echo "dependency-closure: the closure read from $plan is empty"
+          exit 1
+        fi
+        for required in aeson bytestring cborg crypton http-client text; do
+          if ! grep -qx "$required" <<<"$names"; then
+            echo "dependency-closure: the closure read from $plan misses $required, which the libraries use"
+            exit 1
+          fi
+        done
+        forbidden=$(grep -E '^(cardano-ledger-.*|cardano-node.*|cardano-api.*|ouroboros-.*|cardano-protocol-tpraos|cardano-submit-api|plutus-.*)$' <<<"$names" || true)
+        if [ -n "$forbidden" ]; then
+          echo "dependency-closure: a node, ouroboros or ledger package is in the closure:"
+          echo "$forbidden"
+          exit 1
+        fi
+        echo "dependency-closure: $(wc -l <<<"$names") packages, none of the node, ouroboros or ledger families"
+      '';
+    };
+
+    # The closure check run over closures made from the real plan that it must
+    # refuse, and over the real plan that it must accept.
+    dependency-closure-controls = {
+      runtimeInputs = [
+        apps.dependency-closure
+        pkgs.coreutils
+        pkgs.jq
+      ];
+      text = ''
+        real=${plan}/plan.json
+        work=$(mktemp -d)
+
+        # Refused, with a plan made from the real one by one edit.
+        refused() {
+          name=$1
+          if dependency-closure "$work/$name.json" >"$work/$name.log" 2>&1; then
+            echo "control $name: the closure check accepted a plan it must refuse"
+            exit 1
+          fi
+          echo "control $name: refused: $(tail -n 1 "$work/$name.log")"
+        }
+        # The real plan with one more package, of the given name.
+        with_package() {
+          jq --arg name "$2" \
+            '.["install-plan"] += [{"pkg-name": $name, "type": "configured", "style": "global", "id": ($name + "-0")}]' \
+            "$real" >"$work/$1.json"
+          refused "$1"
+        }
+
+        echo "control real plan: accepted"
+        dependency-closure "$real"
+
+        for family in \
+          cardano-ledger-core cardano-ledger-conway cardano-node \
+          cardano-node-api cardano-api cardano-api-gen ouroboros-network \
+          ouroboros-consensus cardano-protocol-tpraos cardano-submit-api \
+          plutus-core plutus-ledger-api; do
+          with_package "forbidden-$family" "$family"
+        done
+
+        echo '{"install-plan": []}' >"$work/empty.json"
+        refused empty
+
+        jq '.["install-plan"] |= map(select(.["pkg-name"] == "haskell-lockness"))' \
+          "$real" >"$work/only-the-package.json"
+        refused only-the-package
+
+        for required in cborg aeson http-client crypton; do
+          jq --arg name "$required" \
+            '.["install-plan"] |= map(select(.["pkg-name"] != $name))' \
+            "$real" >"$work/missing-$required.json"
+          refused "missing-$required"
+        done
       '';
     };
 
@@ -138,5 +229,7 @@ in
   lint = mkCheck "lint" apps.lint;
   cabal-check = mkCheck "cabal-check" apps.cabal-check;
   haddock = mkCheck "haddock" apps.haddock;
+  dependency-closure = mkCheck "dependency-closure" apps.dependency-closure;
+  dependency-closure-controls = mkCheck "dependency-closure-controls" apps.dependency-closure-controls;
   inherit apps;
 }

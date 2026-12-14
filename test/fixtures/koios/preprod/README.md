@@ -18,6 +18,8 @@ Recorded here, not ported: `asset_utxos-8ac9562f-both-names.json`, the
 query reads; recorded on 2026-12-09 from `https://preprod.koios.rest/api/v1`
 with the same request shape as the ported `asset_utxos` recording.
 
+Recorded here, not ported: `submittx-757a9cdb6673659e.json`, the answer of the Koios preprod service to the submission of a transaction that is already on chain (the transaction `c8c5be03…` of the inclusion recording, whose CBOR is the `tx_cbor` recording of it), POSTed to `https://preprod.koios.rest/api/v1/submittx` with `content-type: application/cbor` on 2026-12-14. The node refuses it (its inputs are spent): status 400 and the body of the submission service's validation failure, `TxCmdTxSubmitValidationError`. This changes nothing on chain and needs no key. The request body is the CBOR of the transaction, stored as `{"cbor": <hexadecimal>}` where the other recordings store `{"json": …}`; `sha256` is that of the answer body. A submission that is accepted cannot be recorded without spending: the accepted answers (status 202, the transaction id as a JSON string) are written in the documented form of the service around the real preprod transaction in `test/Lockness/Koios/SubmitSpec.hs`, and no file here claims to be one.
+
 `expected/` holds the expected Lockness objects of each case in plain JSON.
 `expected.sh` regenerates it from the recordings with `jq` alone: nothing in
 it runs the code under test. Output bytes are not stored there: the test

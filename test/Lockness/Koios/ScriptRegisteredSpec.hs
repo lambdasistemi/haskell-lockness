@@ -26,6 +26,7 @@ import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
     , HttpResponse
+    , RequestBody (..)
     , Transport (..)
     )
 import Lockness.Seam.Objects
@@ -112,7 +113,7 @@ accountRequest address =
         , httpPath = "/account_info"
         , httpQuery = []
         , httpBody =
-            Just
+            JsonBody
                 ( Object
                     ( KM.fromList
                         [("_stake_addresses", Array (V.singleton (String address)))]
