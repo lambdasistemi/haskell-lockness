@@ -32,7 +32,7 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Provider (..))
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 spec :: [Recording] -> Spec
@@ -40,9 +40,12 @@ spec recordings = describe "mint record" $ do
     it
         "answers the minting transaction, the inputs it spent and the supply"
         $ do
-            Opened{openedExchange, openedRequests} <- openOver recordings
+            Opened{openedProvider, openedRequests} <- openOver recordings
             expected <- expectedJson "mint-record.json"
-            answer <- exchangeMintRecord openedExchange (MintRecordRequest minted)
+            answer <-
+                providerMintRecord
+                    openedProvider
+                    (MintRecordRequest preprod AtTip minted)
             fmap answerValue answer `shouldBe` Right (Just (recordOf expected))
             roundTrips (AnswerMintRecord <$> answer)
             openedRequests
@@ -50,16 +53,19 @@ spec recordings = describe "mint record" $ do
     it
         "answers null for an asset Koios knows nothing of, asking one question"
         $ do
-            Opened{openedExchange, openedRequests} <- openOver recordings
+            Opened{openedProvider, openedRequests} <- openOver recordings
             answer <-
-                exchangeMintRecord openedExchange (MintRecordRequest unknown)
+                providerMintRecord
+                    openedProvider
+                    (MintRecordRequest preprod AtTip unknown)
             fmap answerValue answer `shouldBe` Right Nothing
             roundTrips (AnswerMintRecord <$> answer)
             openedRequests >>= (`shouldBe` [assetInfoRequest unknown])
     describe "an answer that is not one" $ do
         let refused (name, part, edit) = it ("is not answered: " <> name) $ do
-                exchange <- exchangeOver (editing recordings edit)
-                answer <- exchangeMintRecord exchange (MintRecordRequest minted)
+                koios <- providerAnswering (editing recordings edit)
+                answer <-
+                    providerMintRecord koios (MintRecordRequest preprod AtTip minted)
                 unavailableWith part answer
             infoField key value =
                 ( "/asset_info"

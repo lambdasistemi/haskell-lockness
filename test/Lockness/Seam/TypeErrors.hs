@@ -18,12 +18,13 @@ without the fault, that must evaluate. A control that raised would mean the
 module is refused for another reason.
 -}
 module Lockness.Seam.TypeErrors
-    ( -- * Point binding
-      pointOfAnySession
-    , pointOfUnbound
-    , pointOfBound
-    , pointWithoutSnapshot
-    , pointWithSnapshot
+    ( -- * Named points
+      namedPointForAnyProfile
+    , namedPointForLayerZero
+    , namedPointForBinding
+    , tipForAnyProfile
+    , namedPointWithoutSnapshot
+    , namedPointWithSnapshot
 
       -- * Evidence kinds
     , undeclaredKind
@@ -41,36 +42,48 @@ import Data.List.NonEmpty (NonEmpty)
 import Lockness.Seam.Capability
 import Lockness.Seam.Objects
 import Lockness.Seam.Provider (Provider)
-import Lockness.Seam.Session
+import Lockness.Seam.Reader
 
 -- ---------------------------------------------------------------------
--- Point binding
+-- Named points
 
--- | Code written for a session of any profile reads its bound point.
-pointOfAnySession :: Seam p -> ChainPoint
-pointOfAnySession = boundPoint
+-- | Code written for a provider of any profile names a point to stand at.
+namedPointForAnyProfile :: ChainPoint -> At p
+namedPointForAnyProfile = atPoint
 
--- | Code written for a session that binds no point reads its bound point.
-pointOfUnbound :: Seam LayerZero -> ChainPoint
-pointOfUnbound = boundPoint
+-- | Code written for a provider that reads at no named point names one.
+namedPointForLayerZero :: ChainPoint -> At LayerZero
+namedPointForLayerZero = atPoint
 
--- | Control: code written for a session that binds points reads its point.
-pointOfBound :: Seam ('Profile 'True ks) -> ChainPoint
-pointOfBound = boundPoint
+-- | Control: code written for a provider that reads at named points names one.
+namedPointForBinding :: ChainPoint -> At ('Profile 'True ks)
+namedPointForBinding = atPoint
 
--- | Code that required nothing reads the bound point.
-pointWithoutSnapshot
-    :: Provider -> Acquisition -> IO (Either OpenRefusal ChainPoint)
-pointWithoutSnapshot provider acquisition =
-    openSession needNothing provider acquisition $ \seam ->
-        pure (boundPoint seam)
+-- | Control: code written for a provider of any profile stands at the tip.
+tipForAnyProfile :: At p
+tipForAnyProfile = atTip
 
--- | Control: code that required a snapshot reads the bound point.
-pointWithSnapshot
-    :: Provider -> Acquisition -> IO (Either OpenRefusal ChainPoint)
-pointWithSnapshot provider acquisition =
-    openSession needSnapshot provider acquisition $ \seam ->
-        pure (boundPoint seam)
+-- | Code that required nothing reads at a named point.
+namedPointWithoutSnapshot
+    :: Provider
+    -> Network
+    -> ChainPoint
+    -> OutputQuery
+    -> IO (Either ProfileRefusal (Either ReadRefusal [OutputEntry]))
+namedPointWithoutSnapshot provider network point query =
+    withProvider needNothing network provider $ \reader ->
+        fmap answerValue <$> outputs reader (atPoint point) query
+
+-- | Control: code that required a snapshot reads at a named point.
+namedPointWithSnapshot
+    :: Provider
+    -> Network
+    -> ChainPoint
+    -> OutputQuery
+    -> IO (Either ProfileRefusal (Either ReadRefusal [OutputEntry]))
+namedPointWithSnapshot provider network point query =
+    withProvider needSnapshot network provider $ \reader ->
+        fmap answerValue <$> outputs reader (atPoint point) query
 
 -- ---------------------------------------------------------------------
 -- Evidence kinds
@@ -109,36 +122,36 @@ kind.
 -}
 completenessWhenMembershipRequired
     :: Provider
-    -> Acquisition
-    -> OutputsRequest
-    -> IO (Either OpenRefusal [TreeEvidence])
-completenessWhenMembershipRequired provider acquisition request =
-    openSession required provider acquisition $ \seam ->
+    -> Network
+    -> OutputQuery
+    -> IO (Either ProfileRefusal [TreeEvidence])
+completenessWhenMembershipRequired provider network query =
+    withProvider required network provider $ \reader ->
         either (const []) (witnessOfKind SAddressCompleteness . answerWitness)
-            <$> outputs seam request
+            <$> outputs reader atTip query
   where
     required = andEvidence SAddressMembership needNothing
 
 -- | Control: code that required address membership reads that witness.
 membershipWhenMembershipRequired
     :: Provider
-    -> Acquisition
-    -> OutputsRequest
-    -> IO (Either OpenRefusal [TreeEvidence])
-membershipWhenMembershipRequired provider acquisition request =
-    openSession required provider acquisition $ \seam ->
+    -> Network
+    -> OutputQuery
+    -> IO (Either ProfileRefusal [TreeEvidence])
+membershipWhenMembershipRequired provider network query =
+    withProvider required network provider $ \reader ->
         either (const []) (witnessOfKind SAddressMembership . answerWitness)
-            <$> outputs seam request
+            <$> outputs reader atTip query
   where
     required = andEvidence SAddressMembership needNothing
 
 -- | Code that required nothing reads a witness.
 membershipWhenNothingRequired
     :: Provider
-    -> Acquisition
-    -> OutputsRequest
-    -> IO (Either OpenRefusal [TreeEvidence])
-membershipWhenNothingRequired provider acquisition request =
-    openSession needNothing provider acquisition $ \seam ->
+    -> Network
+    -> OutputQuery
+    -> IO (Either ProfileRefusal [TreeEvidence])
+membershipWhenNothingRequired provider network query =
+    withProvider needNothing network provider $ \reader ->
         either (const []) (witnessOfKind SAddressMembership . answerWitness)
-            <$> outputs seam request
+            <$> outputs reader atTip query

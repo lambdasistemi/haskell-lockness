@@ -24,7 +24,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     lockness = {
-      url = "github:lambdasistemi/lockness/105fca23168283c2da40859d7c69094e524c946a";
+      url = "github:lambdasistemi/lockness/f459e1839e731ad49f5f3efb6d986c6ded976847";
       flake = false;
     };
     CHaP = {

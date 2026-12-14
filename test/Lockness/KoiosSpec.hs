@@ -1,4 +1,9 @@
-module Lockness.KoiosSpec (spec) where
+module Lockness.KoiosSpec
+    ( spec
+    , stanzasOf
+    , stanzaNamed
+    , exposedModules
+    ) where
 
 import Control.Exception (ErrorCall (..), throwIO)
 import Control.Monad (forM_, unless, void, when)
@@ -45,7 +50,7 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..), Provider (..))
+import Lockness.Seam.Provider (Provider (..))
 import Test.Hspec
     ( Spec
     , after_
@@ -92,150 +97,273 @@ assertNoUnrecordedRequest = do
     writeIORef unrecordedRequests []
     unless (null unrecorded) $
         expectationFailure ("unrecorded requests: " <> show unrecorded)
+    wrong <- readIORef answerViolations
+    writeIORef answerViolations []
+    unless (null wrong) $
+        expectationFailure
+            ( "answers that do not name the network of their request and the tip: "
+                <> show wrong
+            )
 
 -- ---------------------------------------------------------------------
 -- A provider over recordings
 
 -- ---------------------------------------------------------------------
--- G3.1 declaration
+-- The profile and the held points
+
+layerZeroProfile :: CapabilityProfile
+layerZeroProfile =
+    CapabilityProfile
+        { profileBindsPoints = False
+        , profileEvidence = []
+        , profileWalksLineage = False
+        }
 
 profile :: [Recording] -> Spec
 profile recordings = do
-    it "declares layer zero: no binding, no evidence, no lineage" $ do
-        Opened{openedSession} <- openOver recordings
-        sessionProfile openedSession
-            `shouldBe` CapabilityProfile
-                { profileBindsPoints = False
-                , profileEvidence = []
-                , profileWalksLineage = False
-                }
-    it "names the network it serves" $ do
-        Opened{openedSession} <- openOver recordings
-        sessionNetwork openedSession `shouldBe` preprod
+    it
+        "answers the profile query with layer zero: no named point, no evidence, no lineage"
+        $ do
+            Opened{openedProvider, openedRequests} <- openOver recordings
+            answer <- providerProfile openedProvider (ProfileRequest preprod)
+            answer
+                `shouldBe` Right (OperationAnswer preprod AtTip layerZeroProfile ())
+            roundTrips (AnswerProfile <$> answer)
+            openedRequests >>= (`shouldBe` [])
+    it "answers the points query with no point" $ do
+        Opened{openedProvider, openedRequests} <- openOver recordings
+        answer <- providerPoints openedProvider (PointsRequest preprod)
+        answer `shouldBe` Right (OperationAnswer preprod AtTip [] ())
+        roundTrips (AnswerPoints <$> answer)
+        openedRequests >>= (`shouldBe` [])
+    it "serves the network it names in the request" $ do
+        Opened{openedProvider} <- openOver recordings
+        answer <-
+            providerServedNetwork openedProvider (ServedNetworkRequest preprod)
+        fmap answerValue answer `shouldBe` Right preprod
 
 -- ---------------------------------------------------------------------
--- G3.2 named point
+-- A named point, and a network it does not serve
+
+pointNotHeld :: ChainPoint
+pointNotHeld =
+    ChainPoint
+        { pointSlot = 133795571
+        , pointBlockHash =
+            BlockHash
+                ( hexBytes
+                    "6945a02ef15a7633c9719abe9daa9649cad198098c339af5bad99d4483d1191f"
+                )
+        }
+
+-- | The seven state reads of the format, each made at the given point.
+stateReadsAt
+    :: ReadAt
+    -> Network
+    -> Provider
+    -> [(OperationName, IO (Either Refusal ()))]
+stateReadsAt at network koios =
+    [
+        ( OperationOutputs
+        , forget
+            ( providerOutputs
+                koios
+                (OutputsRequest network at (QueryInput (TxInput txId9c82 0)))
+            )
+        )
+    ,
+        ( OperationProtocolParameters
+        , forget
+            ( providerProtocolParameters
+                koios
+                (ProtocolParametersRequest network at)
+            )
+        )
+    ,
+        ( OperationNetworkTime
+        , forget (providerNetworkTime koios (NetworkTimeRequest network at))
+        )
+    ,
+        ( OperationScriptRegistered
+        , forget
+            ( providerScriptRegistered
+                koios
+                (ScriptRegisteredRequest network at scriptRegistered)
+            )
+        )
+    ,
+        ( OperationMintRecord
+        , forget
+            (providerMintRecord koios (MintRecordRequest network at asset7c58))
+        )
+    ,
+        ( OperationHistory
+        , forget
+            ( providerHistory
+                koios
+                (HistoryRequest network at assetBb41 Nothing Nothing)
+            )
+        )
+    ,
+        ( OperationInclusion
+        , forget
+            ( providerInclusion
+                koios
+                (InclusionRequest network at (txIdC8c5 :| [txIdZero]))
+            )
+        )
+    ]
+  where
+    forget = fmap void
 
 namedPoint :: [Recording] -> Spec
 namedPoint recordings = do
-    let point =
-            ChainPoint
-                { pointSlot = 133795571
-                , pointBlockHash =
-                    BlockHash
-                        ( hexBytes
-                            "6945a02ef15a7633c9719abe9daa9649cad198098c339af5bad99d4483d1191f"
-                        )
+    pinned <- runIO NetworkTimeSpec.loadPinned
+    let pinnedConfig =
+            configured
+                { configNetworkTime = Just (PinnedNetworkTime preprod pinned)
                 }
-    it "refuses a named point as unavailable-point, echoing the point" $ do
-        (transport, seen) <- scriptedTransport recordings
-        provider <- providerOver transport
-        answer <-
-            providerAcquire provider latest{acquireAt = AtPoint point}
-        fmap fst answer
-            `shouldBe` Left
-                ( RefuseUnavailablePoint
-                    UnavailablePointRefusal
-                        { unavailableNetwork = preprod
-                        , unavailablePoint = point
-                        }
+    forM_ [0 .. 6 :: Int] $ \index ->
+        it
+            ( "refuses a named point on state read number "
+                <> show index
+                <> " as unavailable-point, echoing the point, without asking Koios"
+            )
+            $ do
+                Opened{openedProvider, openedRequests} <-
+                    openWith pinnedConfig recordings
+                let (operation, run) =
+                        stateReadsAt (AtPoint pointNotHeld) preprod openedProvider !! index
+                answer <- run
+                (operation, answer)
+                    `shouldBe` ( operation
+                               , Left
+                                    ( RefuseUnavailablePoint
+                                        UnavailablePointRefusal
+                                            { unavailableNetwork = preprod
+                                            , unavailablePoint = pointNotHeld
+                                            }
+                                    )
+                               )
+                openedRequests >>= (`shouldBe` [])
+    it "control: the same reads at the tip reach Koios" $ do
+        Opened{openedProvider, openedRequests} <-
+            openWith pinnedConfig recordings
+        answers <-
+            traverse
+                (\(operation, run) -> (,) operation <$> run)
+                ( filter
+                    ((/= OperationHistory) . fst)
+                    (stateReadsAt AtTip preprod openedProvider)
                 )
-        seen >>= (`shouldBe` [])
-    it "refuses a network it does not serve, without asking Koios" $ do
-        (transport, seen) <- scriptedTransport recordings
-        provider <- providerOver transport
-        answer <- providerAcquire provider latest{acquireNetwork = Network 2}
-        fmap fst answer
-            `shouldBe` Left
-                ( RefuseWrongNetwork
-                    WrongNetworkRefusal
-                        { wrongAsked = Network 2
-                        , wrongServed = preprod
-                        }
-                )
-        seen >>= (`shouldBe` [])
+        [operation | (operation, Left _) <- answers] `shouldBe` []
+        requests <- openedRequests
+        null requests `shouldBe` False
+    it
+        "refuses a network it does not serve, on every operation, without asking Koios"
+        $ do
+            let other = Network 2
+                refused =
+                    Left
+                        ( RefuseWrongNetwork
+                            WrongNetworkRefusal{wrongAsked = other, wrongServed = preprod}
+                        )
+            Opened{openedProvider = koios, openedRequests} <-
+                openWith pinnedConfig recordings
+            forM_ (stateReadsAt AtTip other koios) $ \(operation, run) -> do
+                answer <- run
+                (operation, answer) `shouldBe` (operation, refused)
+            a <- providerTip koios (TipRequest other)
+            void a `shouldBe` refused
+            b <- providerServedNetwork koios (ServedNetworkRequest other)
+            void b `shouldBe` refused
+            c <-
+                providerTransactions
+                    koios
+                    (TransactionsRequest other (txIdC8c5 :| []))
+            void c `shouldBe` refused
+            d <-
+                providerLineage koios (LineageRequest other (TxInput txIdC8c5 0) [])
+            void d `shouldBe` refused
+            e <- providerProfile koios (ProfileRequest other)
+            void e `shouldBe` refused
+            f <- providerPoints koios (PointsRequest other)
+            void f `shouldBe` refused
+            openedRequests >>= (`shouldBe` [])
 
 -- ---------------------------------------------------------------------
--- G3.3 reads
+-- Reads at the tip
 
 readsOf :: [Recording] -> Spec
 readsOf recordings = do
     pinned <- runIO NetworkTimeSpec.loadPinned
-    it "opens an unbound session" $ do
-        Opened{openedSession} <- openOver recordings
-        sessionBinding openedSession `shouldBe` Unbound
-    it "opens a distinct session each time" $ do
-        (transport, _) <- scriptedTransport recordings
-        provider <- providerOver transport
-        a <- providerAcquire provider latest
-        b <- providerAcquire provider latest
-        case (a, b) of
-            (Right (x, _), Right (y, _)) ->
-                unless
-                    (sessionId x /= sessionId y)
-                    (expectationFailure "the same session id twice")
-            _ -> expectationFailure "an acquisition was refused"
-    it "answers every read with the id of its session and no witness" $ do
-        Opened{openedSession, openedExchange} <- openOver recordings
-        let session = sessionId openedSession
-        outputs <-
-            exchangeOutputs
-                openedExchange
-                (OutputsRequest (QueryInput (TxInput txId9c82 0)))
-        fmap answerSession outputs `shouldBe` Right session
-        fmap answerWitness outputs `shouldBe` Right Nothing
-        tip <- exchangeTip openedExchange TipRequest
-        fmap answerSession tip `shouldBe` Right session
-        served <- exchangeServedNetwork openedExchange ServedNetworkRequest
-        fmap answerSession served `shouldBe` Right session
-        included <-
-            exchangeInclusion
-                openedExchange
-                (InclusionRequest (txIdC8c5 :| [txIdZero]))
-        fmap answerSession included `shouldBe` Right session
-        material <-
-            exchangeTransactions
-                openedExchange
-                (TransactionsRequest (txIdC8c5 :| []))
-        fmap answerSession material `shouldBe` Right session
     it
-        "answers the five operations of the second half that Koios covers with the id of its session and no witness"
+        "answers every state read at the tip, on the network asked, with no witness"
         $ do
-            Opened{openedSession, openedExchange} <-
+            Opened{openedProvider} <-
                 openWith
                     configured
                         { configNetworkTime = Just (PinnedNetworkTime preprod pinned)
                         }
                     recordings
-            let session = sessionId openedSession
-                fresh = asset7c58
+            outputs <-
+                providerOutputs
+                    openedProvider
+                    (OutputsRequest preprod AtTip (QueryInput (TxInput txId9c82 0)))
+            (answerNetwork <$> outputs, answerAt <$> outputs)
+                `shouldBe` (Right preprod, Right AtTip)
+            fmap answerWitness outputs `shouldBe` Right Nothing
+            roundTrips (AnswerOutputs <$> outputs)
+            included <-
+                providerInclusion
+                    openedProvider
+                    (InclusionRequest preprod AtTip (txIdC8c5 :| [txIdZero]))
+            (answerNetwork <$> included, answerAt <$> included)
+                `shouldBe` (Right preprod, Right AtTip)
+            roundTrips (AnswerInclusion <$> included)
             parameters <-
-                exchangeProtocolParameters openedExchange ProtocolParametersRequest
-            fmap answerSession parameters `shouldBe` Right session
+                providerProtocolParameters
+                    openedProvider
+                    (ProtocolParametersRequest preprod AtTip)
+            (answerNetwork <$> parameters, answerAt <$> parameters)
+                `shouldBe` (Right preprod, Right AtTip)
             fmap answerWitness parameters `shouldBe` Right Nothing
             roundTrips (AnswerProtocolParameters <$> parameters)
-            time <- exchangeNetworkTime openedExchange NetworkTimeRequest
-            fmap answerSession time `shouldBe` Right session
+            time <-
+                providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
+            (answerNetwork <$> time, answerAt <$> time)
+                `shouldBe` (Right preprod, Right AtTip)
             fmap answerWitness time `shouldBe` Right Nothing
             roundTrips (AnswerNetworkTime <$> time)
             registered <-
-                exchangeScriptRegistered
-                    openedExchange
-                    (ScriptRegisteredRequest scriptRegistered)
-            fmap answerSession registered `shouldBe` Right session
+                providerScriptRegistered
+                    openedProvider
+                    (ScriptRegisteredRequest preprod AtTip scriptRegistered)
+            (answerNetwork <$> registered, answerAt <$> registered)
+                `shouldBe` (Right preprod, Right AtTip)
             roundTrips (AnswerScriptRegistered <$> registered)
-            minted <- exchangeMintRecord openedExchange (MintRecordRequest fresh)
-            fmap answerSession minted `shouldBe` Right session
+            minted <-
+                providerMintRecord
+                    openedProvider
+                    (MintRecordRequest preprod AtTip asset7c58)
+            (answerNetwork <$> minted, answerAt <$> minted)
+                `shouldBe` (Right preprod, Right AtTip)
             roundTrips (AnswerMintRecord <$> minted)
-            lineage <-
-                exchangeLineage
-                    openedExchange
-                    (LineageRequest (TxInput txIdC8c5 0) [])
-            fmap answerSession lineage `shouldBe` Right session
-            roundTrips (AnswerLineage <$> lineage)
+    it "answers the archive reads with no point at all" $ do
+        Opened{openedProvider} <- openOver recordings
+        material <-
+            providerTransactions
+                openedProvider
+                (TransactionsRequest preprod (txIdC8c5 :| []))
+        roundTrips (AnswerTransactions <$> material)
+        walk <-
+            providerLineage
+                openedProvider
+                (LineageRequest preprod (TxInput txIdC8c5 0) [])
+        roundTrips (AnswerLineage <$> walk)
     it "answers a Koios failure with unavailable and its reason" $ do
-        exchange <- exchangeOver (\_ -> pure (Left "connection refused"))
-        tip <- exchangeTip exchange TipRequest
+        koios <- providerAnswering (\_ -> pure (Left "connection refused"))
+        tip <- providerTip koios (TipRequest preprod)
         case tip of
             Left (RefuseUnavailable (UnavailableRefusal reason)) ->
                 unless
@@ -243,9 +371,9 @@ readsOf recordings = do
                     (expectationFailure (T.unpack reason))
             other -> expectationFailure (show (void other))
     it "answers a server error with unavailable" $ do
-        exchange <-
-            exchangeOver (\_ -> pure (Right (HttpResponse 500 [] "oops")))
-        tip <- exchangeTip exchange TipRequest
+        koios <-
+            providerAnswering (\_ -> pure (Right (HttpResponse 500 [] "oops")))
+        tip <- providerTip koios (TipRequest preprod)
         case tip of
             Left (RefuseUnavailable _) -> pure ()
             other -> expectationFailure (show (void other))
@@ -254,11 +382,11 @@ readsOf recordings = do
                 Just "20" ->
                     pure (Right (HttpResponse 500 [] "second page failed"))
                 _ -> transportSend (transportOver recordings) request
-        exchange <- exchangeOver answering
+        koios <- providerAnswering answering
         a <-
-            exchangeOutputs
-                exchange
-                (OutputsRequest (QueryAddress address483f))
+            providerOutputs
+                koios
+                (OutputsRequest preprod AtTip (QueryAddress address483f))
         case a of
             Left (RefuseUnavailable _) -> pure ()
             other -> expectationFailure (show (void other))
@@ -285,7 +413,7 @@ objects recordings = do
                     (sliceBody (sliceTransaction (hexBytes (textField "cbor" row))))
                     `shouldBe` textField "tx_hash" row
     it "answers the tip as the recorded tip" $ do
-        Opened{openedExchange} <- openOver recordings
+        Opened{openedProvider} <- openOver recordings
         expected <- expectedJson "tip.json"
         let want =
                 TipValue
@@ -295,58 +423,142 @@ objects recordings = do
                     , tipHeight = number "height" expected
                     , tipBlockTime = number "block-time" expected
                     }
-        answer <- exchangeTip openedExchange TipRequest
+        answer <- providerTip openedProvider (TipRequest preprod)
         fmap answerValue answer `shouldBe` Right want
         roundTrips (AnswerTip <$> answer)
     it "answers the served network as the genesis of the service" $ do
-        Opened{openedExchange} <- openOver recordings
+        Opened{openedProvider} <- openOver recordings
         expected <- expectedJson "served-network.json"
-        answer <- exchangeServedNetwork openedExchange ServedNetworkRequest
+        answer <-
+            providerServedNetwork openedProvider (ServedNetworkRequest preprod)
         fmap answerValue answer
             `shouldBe` Right (Network (number "network" expected))
         roundTrips (AnswerServedNetwork <$> answer)
     it
+        "refuses a served network that the service contradicts, and answers nothing"
+        $ do
+            koios <-
+                NetworkTimeSpec.providerEditedWith
+                    recordings
+                    configured
+                    (NetworkTimeSpec.setGenesis "networkmagic" (String "2"))
+            answer <- providerServedNetwork koios (ServedNetworkRequest preprod)
+            void answer
+                `shouldBe` Left
+                    ( RefuseWrongNetwork
+                        WrongNetworkRefusal
+                            { wrongAsked = preprod
+                            , wrongServed = Network 2
+                            }
+                    )
+    describe
+        "the served network is the exact unsigned integer every genesis row states"
+        $ do
+            let genesisOf magics = \case
+                    Array rows
+                        | (Object row : _) <- V.toList rows ->
+                            Array
+                                ( V.fromList
+                                    [Object (KM.insert "networkmagic" m row) | m <- magics]
+                                )
+                    other -> other
+                served magics = do
+                    -- the genesis the transport answers is the edited one: the
+                    -- magics it holds are read back from the answered body
+                    koios <-
+                        NetworkTimeSpec.providerEditedWith
+                            recordings
+                            configured
+                            (genesisOf magics)
+                    providerServedNetwork koios (ServedNetworkRequest preprod)
+                refusedAsUndecodable name magics =
+                    it ("is unavailable, never a success: " <> name) $ do
+                        answer <- served magics
+                        unavailableWith "network magic" answer
+                serving name magics want =
+                    it ("is answered as the magic of the genesis: " <> name) $ do
+                        answer <- served magics
+                        fmap (\a -> (answerNetwork a, answerValue a)) answer
+                            `shouldBe` Right (preprod, Network want)
+            refusedAsUndecodable "a number with a fraction" [Number 1.5]
+            refusedAsUndecodable "a negative number" [Number (-1)]
+            refusedAsUndecodable
+                "a number beyond 64 bits"
+                [Number 18446744073709551616]
+            refusedAsUndecodable "a string that is not a decimal" [String "1x"]
+            refusedAsUndecodable "an empty string" [String ""]
+            refusedAsUndecodable
+                "a string beyond 64 bits"
+                [String "18446744073709551616"]
+            refusedAsUndecodable "a boolean" [Bool True]
+            refusedAsUndecodable "rows that disagree" [Number 1, Number 2]
+            refusedAsUndecodable
+                "rows that disagree, the first one the configured"
+                [String "1", Number 1.5]
+            refusedAsUndecodable "no row" []
+            serving "one number" [Number 1] 1
+            serving "one integral number written with a fraction" [Number 1.0] 1
+            serving "one string" [String "1"] 1
+            serving "rows that agree" [Number 1, String "1"] 1
+            it "another magic that is well formed is wrong-network, naming it" $ do
+                answer <- served [Number 18446744073709551615]
+                void answer
+                    `shouldBe` Left
+                        ( RefuseWrongNetwork
+                            WrongNetworkRefusal
+                                { wrongAsked = preprod
+                                , wrongServed = Network 18446744073709551615
+                                }
+                        )
+    it
         "answers inclusion as the block and confirmations of each transaction, in the order asked"
         $ do
-            Opened{openedExchange} <- openOver recordings
+            Opened{openedProvider} <- openOver recordings
             expected <- expectedJson "inclusion.json"
             let want = case expected of
                     Array rows -> inclusionOf <$> V.toList rows
                     _ -> []
             answer <-
-                exchangeInclusion
-                    openedExchange
-                    (InclusionRequest (txIdC8c5 :| [txIdZero]))
+                providerInclusion
+                    openedProvider
+                    (InclusionRequest preprod AtTip (txIdC8c5 :| [txIdZero]))
             fmap (foldr (:) [] . answerValue) answer `shouldBe` Right want
             roundTrips (AnswerInclusion <$> answer)
     it "answers a transaction as the parts of its recorded CBOR" $ do
-        Opened{openedExchange} <- openOver recordings
+        Opened{openedProvider} <- openOver recordings
         let ids = txIdC8c5 :| [txIdEc79, txIdC8c5]
         answer <-
-            exchangeTransactions openedExchange (TransactionsRequest ids)
+            providerTransactions openedProvider (TransactionsRequest preprod ids)
         fmap answerValue answer
-            `shouldBe` Right (materialOf recordings <$> ids)
+            `shouldBe` Right (TransactionFound . materialOf recordings <$> ids)
         roundTrips (AnswerTransactions <$> answer)
     it
-        "refuses a transaction Koios does not know as not-covered, never a gap"
+        "answers a transaction Koios does not know as not found, at its position, never a gap or a refusal"
         $ do
-            Opened{openedExchange} <- openOver recordings
+            Opened{openedProvider} <- openOver recordings
             answer <-
-                exchangeTransactions
-                    openedExchange
-                    (TransactionsRequest (txIdC8c5 :| [txIdZero]))
-            void answer
-                `shouldBe` Left
-                    (RefuseNotCovered (NotCoveredRefusal OperationTransactions))
+                providerTransactions
+                    openedProvider
+                    (TransactionsRequest preprod (txIdZero :| [txIdC8c5, txIdZero]))
+            fmap answerValue answer
+                `shouldBe` Right
+                    ( TransactionNotFound
+                        :| [ TransactionFound (materialOf recordings txIdC8c5)
+                           , TransactionNotFound
+                           ]
+                    )
+            roundTrips (AnswerTransactions <$> answer)
     describe "outputs" (forM_ singleQueries (outputCase recordings))
     it
         "refuses a Byron address query as not-covered, without asking Koios"
         $ do
-            Opened{openedExchange, openedRequests} <- openOver recordings
+            Opened{openedProvider, openedRequests} <- openOver recordings
             answer <-
-                exchangeOutputs
-                    openedExchange
+                providerOutputs
+                    openedProvider
                     ( OutputsRequest
+                        preprod
+                        AtTip
                         (QueryAddress (Address (BS.pack [0x82, 0xd8, 0x18, 0x58, 0x21])))
                     )
             void answer
@@ -448,9 +660,10 @@ compositeQueries =
 
 outputCase :: [Recording] -> Case -> Spec
 outputCase recordings (Case name query file) = it name $ do
-    Opened{openedExchange} <- openOver recordings
+    Opened{openedProvider} <- openOver recordings
     inputs <- expectedInputs file
-    answer <- exchangeOutputs openedExchange (OutputsRequest query)
+    answer <-
+        providerOutputs openedProvider (OutputsRequest preprod AtTip query)
     fmap answerValue answer
         `shouldBe` Right (expectedEntry recordings <$> inputs)
     fmap answerWitness answer `shouldBe` Right Nothing
@@ -586,21 +799,27 @@ identity recordings = do
         swapped =
             editedRow recordings ec79 (withField "tx_hash" (String c8c5))
     it "refuses an output cut from the CBOR of another transaction" $ do
-        exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+        koios <- providerAnswering (answeringCbor recordings c8c5 swapped)
         answer <-
-            exchangeOutputs exchange (OutputsRequest (QueryAsset assetBb41))
+            providerOutputs
+                koios
+                (OutputsRequest preprod AtTip (QueryAsset assetBb41))
         unavailableWith "Koios returned for transaction" answer
     it "refuses a transaction served as another" $ do
-        exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+        koios <- providerAnswering (answeringCbor recordings c8c5 swapped)
         answer <-
-            exchangeTransactions exchange (TransactionsRequest (txIdC8c5 :| []))
+            providerTransactions
+                koios
+                (TransactionsRequest preprod (txIdC8c5 :| []))
         unavailableWith "Koios returned for transaction" answer
     it
         "refuses the block of a transaction counted from the CBOR of another"
         $ do
-            exchange <- exchangeOver (answeringCbor recordings c8c5 swapped)
+            koios <- providerAnswering (answeringCbor recordings c8c5 swapped)
             answer <-
-                exchangeInclusion exchange (InclusionRequest (txIdC8c5 :| [txIdZero]))
+                providerInclusion
+                    koios
+                    (InclusionRequest preprod AtTip (txIdC8c5 :| [txIdZero]))
             unavailableWith "Koios returned for transaction" answer
 
 {- | A derived transaction: two regular outputs and a collateral return,
@@ -677,8 +896,10 @@ collateralReturn = do
     let entry index bytes =
             OutputEntry (TxInput (hexTxId derivedHash) index) (Output bytes)
         outputsOf valid index = do
-            exchange <- exchangeOver (derivedKoios valid)
-            exchangeOutputs exchange (OutputsRequest (derivedInput index))
+            koios <- providerAnswering (derivedKoios valid)
+            providerOutputs
+                koios
+                (OutputsRequest preprod AtTip (derivedInput index))
     it
         "serves the collateral return of an invalid transaction as received"
         $ do
@@ -720,15 +941,20 @@ collateralReturn = do
                 answer <- outputsOf valid index
                 unavailableWith "does not have" answer
     it "reports an invalid transaction as invalid, bytes as received" $ do
-        exchange <- exchangeOver (derivedKoios False)
+        koios <- providerAnswering (derivedKoios False)
         answer <-
-            exchangeTransactions
-                exchange
-                (TransactionsRequest (hexTxId derivedHash :| []))
-        fmap (fmap txValid . answerValue) answer
-            `shouldBe` Right (False :| [])
-        fmap (fmap txBody . answerValue) answer
-            `shouldBe` Right (TransactionBody derivedBody :| [])
+            providerTransactions
+                koios
+                (TransactionsRequest preprod (hexTxId derivedHash :| []))
+        fmap (fmap (fmap txValid . found) . answerValue) answer
+            `shouldBe` Right (Just False :| [])
+        fmap (fmap (fmap txBody . found) . answerValue) answer
+            `shouldBe` Right (Just (TransactionBody derivedBody) :| [])
+
+found :: TransactionResult -> Maybe TxMaterial
+found = \case
+    TransactionFound material -> Just material
+    TransactionNotFound -> Nothing
 
 -- | A value the format does not admit is refused, never answered.
 format :: [Recording] -> Spec
@@ -743,8 +969,8 @@ format recordings = do
                         , ("block_height", Number 1)
                         , ("block_time", Number 1)
                         ]
-        exchange <- exchangeOver (\_ -> pure (Right (jsonResponse short)))
-        answer <- exchangeTip exchange TipRequest
+        koios <- providerAnswering (\_ -> pure (Right (jsonResponse short)))
+        answer <- providerTip koios (TipRequest preprod)
         unavailableWith "format" answer
     it "refuses an inclusion whose block hash has 31 bytes" $ do
         let short =
@@ -752,21 +978,23 @@ format recordings = do
                     recordings
                     c8c5
                     (withField "block_hash" (String (T.replicate 62 "b")))
-        exchange <- exchangeOver (answeringCbor recordings c8c5 short)
+        koios <- providerAnswering (answeringCbor recordings c8c5 short)
         answer <-
-            exchangeInclusion exchange (InclusionRequest (txIdC8c5 :| [txIdZero]))
+            providerInclusion
+                koios
+                (InclusionRequest preprod AtTip (txIdC8c5 :| [txIdZero]))
         unavailableWith "format" answer
 
 -- | Every failure of a read is the unavailable refusal; none escapes.
 failures :: [Recording] -> Spec
 failures _ = do
     it "answers an exception of the transport with unavailable" $ do
-        exchange <- exchangeVia (Transport (\_ -> throwIO (userError "boom")))
-        answer <- exchangeTip exchange TipRequest
+        koios <- providerOver (Transport (\_ -> throwIO (userError "boom")))
+        answer <- providerTip koios (TipRequest preprod)
         unavailableWith "boom" answer
     it "answers an error call of the transport with unavailable" $ do
-        exchange <- exchangeVia (Transport (\_ -> throwIO (ErrorCall "bang")))
-        answer <- exchangeTip exchange TipRequest
+        koios <- providerOver (Transport (\_ -> throwIO (ErrorCall "bang")))
+        answer <- providerTip koios (TipRequest preprod)
         unavailableWith "bang" answer
 
 -- | A configuration that cannot work is refused when the provider is built.

@@ -4,10 +4,11 @@ Description : The Lockness objects, answered from Koios
 Copyright   : (c) lambdasistemi, 2026
 License     : Apache-2.0
 
-The provider of the Koios backend: layer zero. A session is never bound to
-a point, no answer carries a witness and no lineage is walked. Koios cannot
-serve a consistent snapshot, so separate reads of one session may see
-different tips.
+The provider of the Koios backend: layer zero. It holds no named point, so
+every answer is read at the tip and says so, and a read at a named point is
+refused @unavailable-point@ without a request to Koios. No answer carries
+a witness and no lineage is walked. Koios cannot serve a consistent
+snapshot, so separate reads may see different tips.
 
 An output is served as the bytes the creating transaction holds: the
 transaction is fetched with @tx_cbor@ and the output is cut out of its
@@ -34,7 +35,6 @@ import Control.Monad.Trans.Except (runExceptT, throwE)
 import Data.Aeson (Value (..))
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
-import Data.IORef (atomicModifyIORef', newIORef)
 import Data.List (nub)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
@@ -64,7 +64,7 @@ import Lockness.Seam.Codec
     , receivedValue
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..), Provider (..))
+import Lockness.Seam.Provider (Provider (..))
 
 refusal :: Failure -> Refusal
 refusal = \case
@@ -79,49 +79,9 @@ is refused: a page size and a page ceiling that are not positive.
 koiosProviderVia :: Transport -> Config -> IO (Either Text Provider)
 koiosProviderVia transport config = case configFault config of
     Just fault -> pure (Left fault)
-    Nothing -> Right <$> build transport config
+    Nothing -> pure (Right (provider transport config))
 
-build :: Transport -> Config -> IO Provider
-build transport config = do
-    counter <- newIORef (0 :: Int)
-    let acquire Acquisition{acquireNetwork, acquireAt}
-            | acquireNetwork /= configNetwork config =
-                pure
-                    ( Left
-                        ( RefuseWrongNetwork
-                            WrongNetworkRefusal
-                                { wrongAsked = acquireNetwork
-                                , wrongServed = configNetwork config
-                                }
-                        )
-                    )
-            | AtPoint point <- acquireAt =
-                pure
-                    ( Left
-                        ( RefuseUnavailablePoint
-                            UnavailablePointRefusal
-                                { unavailableNetwork = acquireNetwork
-                                , unavailablePoint = point
-                                }
-                        )
-                    )
-            | otherwise = do
-                n <- atomicModifyIORef' counter (\i -> (i + 1, i + 1))
-                let session = "koios-" <> T.pack (show n)
-                pure
-                    ( Right
-                        ( Session
-                            { sessionId = session
-                            , sessionNetwork = configNetwork config
-                            , sessionBinding = Unbound
-                            , sessionProfile = layerZero
-                            }
-                        , exchange transport config session
-                        )
-                    )
-    pure Provider{providerAcquire = acquire}
-
--- | What Koios declares: no binding, no evidence, no lineage.
+-- | What Koios declares: no named points, no evidence, no lineage walk.
 layerZero :: CapabilityProfile
 layerZero =
     CapabilityProfile
@@ -130,75 +90,146 @@ layerZero =
         , profileWalksLineage = False
         }
 
-exchange :: Transport -> Config -> Text -> Exchange
-exchange transport config session =
-    Exchange
-        { exchangeOutputs = \(OutputsRequest query) ->
-            answering AnswerOutputs $ do
-                inputs <- evaluate transport config query
-                entries <- outputEntries transport config inputs
-                pure (OperationAnswer session entries Nothing)
-        , exchangeProtocolParameters = \_ ->
-            answering AnswerProtocolParameters $ do
-                parameters <-
-                    single' transport cliProtocolParamsRequest
-                        >>= liftEither . decodeProtocolParameters
-                pure (OperationAnswer session parameters Nothing)
-        , exchangeTip = \_ ->
-            answering AnswerTip $ do
-                row <- single' transport tipRequest >>= liftEither . decodeTip
-                pure
-                    ( OperationAnswer
-                        session
-                        TipValue
-                            { tipSlot = tipRowSlot row
-                            , tipBlockHash = BlockHash (tipRowHash row)
-                            , tipHeight = tipRowHeight row
-                            , tipBlockTime = tipRowTime row
-                            }
-                        ()
-                    )
-        , exchangeNetworkTime = \_ -> case configNetworkTime config of
-            Nothing -> notCovered OperationNetworkTime
-            Just pinned ->
-                answering AnswerNetworkTime $ do
-                    genesis <- single' transport genesisRequest
-                    maybe
-                        (pure ())
-                        (throwE . Unavailable)
-                        (genesisFault (pinnedNetwork pinned) (pinnedTime pinned) genesis)
-                    pure (OperationAnswer session (pinnedTime pinned) Nothing)
-        , exchangeServedNetwork = \_ ->
-            answering AnswerServedNetwork $ do
-                magic <-
-                    single' transport genesisRequest
-                        >>= liftEither . decodeNetworkMagic
-                pure (OperationAnswer session (Network magic) ())
-        , exchangeScriptRegistered = \(ScriptRegisteredRequest (ScriptHash script)) ->
-            answering AnswerScriptRegistered $ do
-                registered <- scriptRegistered transport config script
-                pure (OperationAnswer session registered ())
-        , exchangeMintRecord = \(MintRecordRequest asset) ->
-            answering AnswerMintRecord $ do
-                record <- mintRecord transport asset
-                pure (OperationAnswer session record ())
-        , exchangeHistory = \_ -> notCovered OperationHistory
-        , exchangeInclusion = \(InclusionRequest ids) ->
-            answering AnswerInclusion $ do
-                results <- inclusion transport config ids
-                pure (OperationAnswer session results ())
-        , exchangeTransactions = \(TransactionsRequest ids) ->
-            answering AnswerTransactions $ do
-                material <- transactions transport config ids
-                pure (OperationAnswer session material ())
-        , exchangeLineage = \(LineageRequest input frontier) ->
-            answering AnswerLineage $ do
-                material <- lineage transport config input frontier
-                pure (OperationAnswer session material ())
-        , exchangeRelease = pure ()
+{- | A request is served only for the network of the configuration. A state
+read at a named point is refused @unavailable-point@ without asking Koios:
+Koios holds no named point. The point of every state answer is the tip.
+-}
+guarded
+    :: Config
+    -> Network
+    -> Maybe ReadAt
+    -> IO (Either Refusal a)
+    -> IO (Either Refusal a)
+guarded config asked at run
+    | asked /= configNetwork config =
+        pure
+            ( Left
+                ( RefuseWrongNetwork
+                    WrongNetworkRefusal
+                        { wrongAsked = asked
+                        , wrongServed = configNetwork config
+                        }
+                )
+            )
+    | Just (AtPoint point) <- at =
+        pure
+            ( Left
+                ( RefuseUnavailablePoint
+                    UnavailablePointRefusal
+                        { unavailableNetwork = asked
+                        , unavailablePoint = point
+                        }
+                )
+            )
+    | otherwise = run
+
+provider :: Transport -> Config -> Provider
+provider transport config =
+    Provider
+        { providerOutputs = \(OutputsRequest network at query) ->
+            guarded config network (Just at) $
+                answering AnswerOutputs $ do
+                    inputs <- evaluate transport config query
+                    entries <- outputEntries transport config inputs
+                    pure (atTip entries Nothing)
+        , providerProtocolParameters = \(ProtocolParametersRequest network at) ->
+            guarded config network (Just at) $
+                answering AnswerProtocolParameters $ do
+                    parameters <-
+                        single' transport cliProtocolParamsRequest
+                            >>= liftEither . decodeProtocolParameters
+                    pure (atTip parameters Nothing)
+        , providerNetworkTime = \(NetworkTimeRequest network at) ->
+            guarded config network (Just at) $ case configNetworkTime config of
+                Nothing -> notCovered OperationNetworkTime
+                Just pinned ->
+                    answering AnswerNetworkTime $ do
+                        genesis <- single' transport genesisRequest
+                        maybe
+                            (pure ())
+                            (throwE . Unavailable)
+                            (genesisFault (pinnedNetwork pinned) (pinnedTime pinned) genesis)
+                        pure (atTip (pinnedTime pinned) Nothing)
+        , providerScriptRegistered =
+            \(ScriptRegisteredRequest network at (ScriptHash script)) ->
+                guarded config network (Just at) $
+                    answering AnswerScriptRegistered $ do
+                        registered <- scriptRegistered transport config script
+                        pure (atTip registered ())
+        , providerMintRecord = \(MintRecordRequest network at asset) ->
+            guarded config network (Just at) $
+                answering AnswerMintRecord $ do
+                    record <- mintRecord transport asset
+                    pure (atTip record ())
+        , providerHistory = \(HistoryRequest network at _ _ _) ->
+            guarded config network (Just at) (notCovered OperationHistory)
+        , providerInclusion = \(InclusionRequest network at ids) ->
+            guarded config network (Just at) $
+                answering AnswerInclusion $ do
+                    results <- inclusion transport config ids
+                    pure (atTip results ())
+        , providerTransactions = \(TransactionsRequest network ids) ->
+            guarded config network Nothing $
+                answering AnswerTransactions $ do
+                    material <- transactions transport config ids
+                    pure (atTip material ())
+        , providerLineage = \(LineageRequest network input frontier) ->
+            guarded config network Nothing $
+                answering AnswerLineage $ do
+                    result <- lineage transport config input frontier
+                    pure (atTip result ())
+        , providerTip = \(TipRequest network) ->
+            guarded config network Nothing $
+                answering AnswerTip $ do
+                    row <- single' transport tipRequest >>= liftEither . decodeTip
+                    pure
+                        ( atTip
+                            TipValue
+                                { tipSlot = tipRowSlot row
+                                , tipBlockHash = BlockHash (tipRowHash row)
+                                , tipHeight = tipRowHeight row
+                                , tipBlockTime = tipRowTime row
+                                }
+                            ()
+                        )
+        , providerServedNetwork = \(ServedNetworkRequest network) ->
+            guarded config network Nothing $ do
+                read' <-
+                    answering AnswerServedNetwork $ do
+                        magic <-
+                            single' transport genesisRequest
+                                >>= liftEither . decodeNetworkMagic
+                        pure (atTip (Network magic) ())
+                pure (read' >>= servesTheConfiguredNetwork)
+        , providerProfile = \(ProfileRequest network) ->
+            guarded config network Nothing $
+                pure (Right (atTip layerZero ()))
+        , providerPoints = \(PointsRequest network) ->
+            guarded config network Nothing $
+                pure (Right (atTip [] ()))
         }
   where
-    notCovered operation = pure (Left (RefuseNotCovered (NotCoveredRefusal operation)))
+    atTip value witness =
+        OperationAnswer
+            { answerNetwork = configNetwork config
+            , answerAt = AtTip
+            , answerValue = value
+            , answerWitness = witness
+            }
+    notCovered operation =
+        pure (Left (RefuseNotCovered (NotCoveredRefusal operation)))
+    -- the service says it serves another network than the configured one:
+    -- the answer would contradict its own network, so it is the refusal
+    servesTheConfiguredNetwork answer
+        | answerValue answer == answerNetwork answer = Right answer
+        | otherwise =
+            Left
+                ( RefuseWrongNetwork
+                    WrongNetworkRefusal
+                        { wrongAsked = answerNetwork answer
+                        , wrongServed = answerValue answer
+                        }
+                )
 
 {- | Run a read. The answer is accepted only if it satisfies the format: it
 is encoded and decoded through the codec of the format, so that a value the
@@ -299,7 +330,10 @@ listOf = \case
 -- Transactions and inclusion
 
 transactions
-    :: Transport -> Config -> NonEmpty TxId -> Step (NonEmpty TxMaterial)
+    :: Transport
+    -> Config
+    -> NonEmpty TxId
+    -> Step (NonEmpty TransactionResult)
 transactions transport config ids = do
     rows <-
         fetchTransactions
@@ -307,23 +341,23 @@ transactions transport config ids = do
             config
             (nub [txid | TxId txid <- NE.toList ids])
     forM ids $ \(TxId txid) -> case Map.lookup txid rows of
-        Nothing -> throwE (NotCovered OperationTransactions)
-        Just (_, parts) -> pure (txMaterial parts)
+        Nothing -> pure TransactionNotFound
+        Just (_, parts) -> pure (TransactionFound (txMaterial parts))
 
 {- | The first link of a lineage: the transaction that created the output,
 unless the consumer already holds it. The output must be one of its own.
 -}
 lineage
-    :: Transport -> Config -> TxInput -> [TxId] -> Step [TxMaterial]
+    :: Transport -> Config -> TxInput -> [TxId] -> Step LineageResult
 lineage transport config input@(TxInput creator@(TxId txid) _) frontier
-    | creator `elem` frontier = pure []
+    | creator `elem` frontier = pure (LineageWalk [])
     | otherwise = do
         rows <- fetchTransactions transport config [txid]
         case Map.lookup txid rows of
-            Nothing -> throwE (NotCovered OperationLineage)
+            Nothing -> pure LineageNotFound
             Just (_, parts) -> do
                 _ <- outputEntry rows input
-                pure [txMaterial parts]
+                pure (LineageWalk [txMaterial parts])
 
 inclusion
     :: Transport
@@ -362,7 +396,7 @@ inclusion transport config ids = do
 -- Script registration and mint records
 
 {- | Whether the stake credential of a script is registered on the network
-of the session: the status of its reward account, which Koios does not list
+of the network of the provider: the status of its reward account, which Koios does not list
 when the address was never seen.
 -}
 scriptRegistered

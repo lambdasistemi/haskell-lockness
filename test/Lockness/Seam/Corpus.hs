@@ -4,7 +4,7 @@ Description : The pinned Lockness example corpus, read from its directory
 Copyright   : (c) lambdasistemi, 2026
 License     : Apache-2.0
 
-The example corpus of the seam data format, version one, as pinned by the
+The example corpus of the seam data format, version two, as pinned by the
 flake input @lockness@. The directory comes from the environment variable
 'corpusVariable'; the manifest is read from it and the examples are found by
 listing the directory, never by naming members here.
@@ -306,7 +306,6 @@ corpusProblems manifest files rules =
 -}
 unionOf :: Text -> Maybe Text
 unionOf rule
-    | rule == "acquisition" = Just "request"
     | "-request" `T.isSuffixOf` rule = Just "request"
     | "-answer" `T.isSuffixOf` rule = Just "answer"
     | "-refusal" `T.isSuffixOf` rule = Just "refusal"

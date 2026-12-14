@@ -58,8 +58,10 @@ import Data.Aeson
 import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString (ByteString)
 import Data.ByteString.Base16 qualified as Base16
+import Data.Char (digitToInt, isDigit)
+import Data.List (nub)
 import Data.Maybe (fromMaybe)
-import Data.Scientific (base10Exponent, isInteger)
+import Data.Scientific (base10Exponent, isInteger, toBoundedInteger)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
@@ -276,14 +278,33 @@ decodeTip body = do
             <*> o .: "block_height"
             <*> o .: "block_time"
 
--- | The network magic of the service's own genesis.
+{- | The network magic of the service's own genesis: an unsigned integer
+that fits 64 bits, as a JSON number that is integral and in range or as a
+string of decimal digits that is in range, and the same in every row. A
+magic of another shape, a row that states another one, or no row, is a
+failure of decoding, never a value made from it.
+-}
 decodeNetworkMagic :: Value -> Either Text Word64
 decodeNetworkMagic body = do
     list <- rows (withObject "genesis" (.: "networkmagic")) body
-    case list of
-        (String magic : _) | [(n, "")] <- reads (T.unpack magic) -> Right n
-        (Number n : _) -> Right (truncate n)
-        _ -> Left "Koios states no network magic"
+    magics <- traverse exactMagic list
+    case nub magics of
+        [magic] -> Right magic
+        [] -> Left "Koios states no network magic"
+        _ -> Left "Koios states different network magics"
+  where
+    exactMagic = \case
+        Number n
+            | Just magic <- toBoundedInteger n -> Right magic
+        String s
+            | not (T.null s)
+            , T.all isDigit s
+            , let n = T.foldl' (\acc c -> acc * 10 + toInteger (digitToInt c)) 0 s
+            , n <= toInteger (maxBound :: Word64) ->
+                Right (fromInteger n)
+        _ ->
+            Left
+                "Koios states a network magic that is not an unsigned 64 bit integer"
 
 -- | A transaction as the service holds it: where, and its CBOR.
 data CborRow

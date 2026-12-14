@@ -30,19 +30,19 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Provider (..))
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 spec :: [Recording] -> Spec
 spec recordings = describe "script registered" $ do
     forM_ [0 .. 2 :: Int] $ \n -> it ("answers the recorded status of case " <> show n) $ do
-        Opened{openedExchange, openedRequests} <- openOver recordings
+        Opened{openedProvider, openedRequests} <- openOver recordings
         expected <- expectedJson "script-registered.json"
         let (address, registered) = caseOf n expected
         answer <-
-            exchangeScriptRegistered
-                openedExchange
-                (ScriptRegisteredRequest (scriptOf address))
+            providerScriptRegistered
+                openedProvider
+                (ScriptRegisteredRequest preprod AtTip (scriptOf address))
         fmap answerValue answer `shouldBe` Right registered
         roundTrips (AnswerScriptRegistered <$> answer)
         openedRequests >>= (`shouldBe` [accountRequest address])
@@ -56,11 +56,12 @@ spec recordings = describe "script registered" $ do
                         ]
                     )
             refused (name, part, rows) = it ("is not answered: " <> name) $ do
-                exchange <- exchangeOver (answering recordings registeredAddress rows)
+                koios <-
+                    providerAnswering (answering recordings registeredAddress rows)
                 answer <-
-                    exchangeScriptRegistered
-                        exchange
-                        (ScriptRegisteredRequest (scriptOf registeredAddress))
+                    providerScriptRegistered
+                        koios
+                        (ScriptRegisteredRequest preprod AtTip (scriptOf registeredAddress))
                 unavailableWith part answer
         forM_
             [

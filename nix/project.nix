@@ -34,7 +34,7 @@ pkgs.haskell-nix.cabalProject' (
       exactDeps = true;
       # The test suite reads the Lockness example corpus from this directory.
       shellHook = ''
-        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v1
+        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v2
       '';
       tools = {
         cabal = { };

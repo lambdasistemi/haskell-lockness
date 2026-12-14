@@ -6,13 +6,13 @@
 
 {- |
 Module      : Lockness.Seam.Capability
-Description : The capability profile of a session, at the type level
+Description : The capability profile of a provider, at the type level
 Copyright   : (c) lambdasistemi, 2026
 License     : Apache-2.0
 
 A provider declares a capability profile (a point binding, the evidence
 kinds it serves and whether it walks a lineage). This module reflects that
-declaration into a type: a session is typed by the profile its provider
+declaration into a type: a reader is typed by the profile its provider
 declared, so code written for any provider cannot assume a snapshot or
 evidence, and code that requires either states it in its type.
 
@@ -72,20 +72,16 @@ module Lockness.Seam.Capability
 
       -- * Reflecting a declaration
     , DeclarationFault (..)
-    , BindingOf
     , Declaration (..)
-    , reflectSession
+    , reflectProfile
     ) where
 
 import Data.Kind (Constraint, Type)
 import Data.List.NonEmpty (NonEmpty (..))
 import GHC.TypeLits (ErrorMessage (..), TypeError)
 import Lockness.Seam.Objects
-    ( Binding (..)
-    , CapabilityProfile (..)
-    , ChainPoint
+    ( CapabilityProfile (..)
     , EvidenceKind (..)
-    , Session (..)
     )
 
 -- ---------------------------------------------------------------------
@@ -98,7 +94,7 @@ data Kinds
     = -- | A set of evidence kinds, as a type.
       Kinds Bool Bool Bool Bool Bool Bool
 
-{- | A capability profile: whether sessions are bound to a point, and the
+{- | A capability profile: whether a provider reads at named points, and the
 evidence kinds served. A profile that does not bind points serves none.
 -}
 data Profile
@@ -194,7 +190,7 @@ type family DeclaredFlag (k :: EvidenceKind) (flag :: Bool) :: Bool where
             )
 
 {- | The constraint of code that uses evidence of a kind: the profile of the
-session declares it. Code written for any profile, or for a profile that
+reader declares it. Code written for any profile, or for a profile that
 does not declare the kind, does not satisfy it.
 -}
 type Declares (k :: EvidenceKind) (p :: Profile) =
@@ -232,7 +228,7 @@ instance (Show a) => Show (Evidence p a) where
                 . showChar ' '
                 . showsPrec 11 (evidencePayload evidence)
 
-{- | The evidence of a declared kind, from a witness. Written for a session
+{- | The evidence of a declared kind, from a witness. Written for a reader
 whose profile declares the kind; for any other it does not type-check.
 -}
 witnessOfKind
@@ -271,8 +267,8 @@ declare profile kind payload = case profile of
 -- ---------------------------------------------------------------------
 -- Requirements
 
-{- | What a consumer requires of a session: a snapshot (a binding to a
-point) and evidence kinds.
+{- | What a consumer requires of a provider: a snapshot (reads at named
+points) and evidence kinds.
 -}
 data Requirement
     = -- | A requirement on a provider, as a type.
@@ -451,41 +447,32 @@ data DeclarationFault
       EvidenceListedTwice EvidenceKind
     | -- | the profile binds no point and lists evidence kinds
       EvidenceWithoutBinding
-    | -- | the session is bound exactly when its profile binds points
-      BindingContradictsProfile
     deriving stock (Eq, Show)
 
-{- | What a bound session holds: the point it is bound to, and nothing when
-the profile binds none.
--}
-type family BindingOf (p :: Profile) :: Type where
-    BindingOf ('Profile 'True _) = ChainPoint
-    BindingOf ('Profile 'False _) = ()
-
--- | The declaration of a session: its profile as a type, and its binding.
+-- | The declaration of a provider: its profile as a type.
 data Declaration where
-    -- | a profile and the binding that agrees with it
-    Declaration :: SProfile p -> BindingOf p -> Declaration
+    -- | a profile
+    Declaration :: SProfile p -> Declaration
 
-{- | The profile a session declares, as a type, or why the declaration is
-not one: a kind listed twice, evidence without a binding, a binding that
-does not agree with the profile.
+{- | The profile a provider declares, as a type, or why the declaration is
+not one: a kind listed twice, or evidence without a binding of points.
 -}
-reflectSession :: Session -> Either DeclarationFault Declaration
-reflectSession Session{sessionBinding, sessionProfile} =
+reflectProfile
+    :: CapabilityProfile -> Either DeclarationFault Declaration
+reflectProfile CapabilityProfile{profileBindsPoints, profileEvidence} =
     case [k | k <- profileEvidence, count k > (1 :: Int)] of
         k : _ -> Left (EvidenceListedTwice k)
-        [] -> case (profileBindsPoints, sessionBinding) of
-            (True, Bound point) ->
-                Right $
-                    withKinds profileEvidence $
-                        \kinds -> Declaration (SBound kinds) point
-            (False, Unbound)
-                | null profileEvidence -> Right (Declaration SUnbound ())
-                | otherwise -> Left EvidenceWithoutBinding
-            _ -> Left BindingContradictsProfile
+        [] ->
+            if profileBindsPoints
+                then
+                    Right $
+                        withKinds profileEvidence $
+                            Declaration . SBound
+                else
+                    if null profileEvidence
+                        then Right (Declaration SUnbound)
+                        else Left EvidenceWithoutBinding
   where
-    CapabilityProfile{profileBindsPoints, profileEvidence} = sessionProfile
     count k = length (filter (== k) profileEvidence)
 
 withSBool :: Bool -> (forall b. SBool b -> r) -> r

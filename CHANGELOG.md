@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- The seam without sessions, at version two of the Lockness data format: every
+  request names its network, a read of the chain state names the chain point
+  it stands at or asks at the tip, and its answer states the network and the
+  point it was bound to. The acquisition, the session, the session id, the
+  session-ended refusal, the session scope and the release are gone; reading
+  starts with `withProvider`, which asks the capability profile once and
+  refuses, naming every missing capability, before any read. The provider is a
+  record of thirteen functions, the profile and the held points among them,
+  that a ledger provider can build in process. A named point is a value only a
+  provider that reads at named points admits. A read at a point the provider
+  does not hold is refused by name; an answer bound to another point than the
+  one named, or carrying evidence of an undeclared kind or a witness without a
+  point, is refused; a provider that reads at no named point answers every
+  read, the profile query and the archive reads included, at the unnamed tip,
+  and a served network that is not the network of its answer is refused. Transactions and lineage answer found or not found. The
+  Koios backend reads at the tip, refuses a named point without asking Koios
+  and answers the layer-zero profile.
 - Koios backend: a provider that reads every operation of the format but
   history from Koios in process and answers with the Lockness objects, output
   and transaction bytes cut from the creating transaction as received. It
@@ -17,13 +34,13 @@
   the private implementation, record selectors and constructors included, has
   Haddock, enforced by a new hosted job (`nix run .#haddock`).
 - Typed interface: the capability profile a provider declares becomes a type,
-  a session is typed by it, and code that requires a snapshot or evidence says
-  so in its type; opening refuses, naming every missing capability, before any
-  operation request reaches the provider. One function per operation of the
-  format, with the rules of a read (session, entry count and order, declared
-  evidence, scope).
+  the reader is typed by it, and code that requires reads at named points or
+  evidence says so in its type; the profile comparison refuses, naming every
+  missing capability, before any read reaches the provider. One function per
+  operation of the format, with the rules of a read (answer binding, entry
+  count and order, declared evidence).
 - Seam data format: a Haskell type and a CBOR codec for every object of the
-  Lockness seam data format version one, ledger bytes kept as received, and a
+  Lockness seam data format (version one, now version two), ledger bytes kept as received, and a
   test suite that decodes the pinned Lockness example corpus.
 - Build setup: Nix flake, package skeleton with an empty `Lockness.Seam`
   root module, a smoke test suite, and continuous integration.

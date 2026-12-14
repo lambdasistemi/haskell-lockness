@@ -37,6 +37,7 @@ import Lockness.Koios.Harness
     , expectedJson
     , number
     , openOver
+    , preprod
     , rowsOf
     , textField
     , txIdC8c5
@@ -64,9 +65,10 @@ import Lockness.Seam.Objects
     , InclusionRequest (..)
     , InclusionResult (..)
     , OperationAnswer (..)
+    , ReadAt (..)
     , TxId (..)
     )
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Provider (..))
 import Lockness.Submit
     ( SignedTransaction (..)
     , SubmitResult (..)
@@ -605,11 +607,11 @@ inclusion recordings =
             Submitted i -> pure i
             other -> fail ("not accepted: " <> show other)
         expected <- expectedJson "inclusion.json"
-        Opened{openedExchange} <- openOver recordings
+        Opened{openedProvider} <- openOver recordings
         found <-
-            exchangeInclusion
-                openedExchange
-                (InclusionRequest (returned :| [txIdZero]))
+            providerInclusion
+                openedProvider
+                (InclusionRequest preprod AtTip (returned :| [txIdZero]))
         fmap (take 1 . foldr (:) [] . answerValue) found
             `shouldBe` Right [recordedInclusion expected]
 
