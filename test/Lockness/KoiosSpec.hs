@@ -37,6 +37,7 @@ import Lockness.Koios.ScriptRegisteredSpec qualified as ScriptRegisteredSpec
 import Lockness.Koios.Scripted
 import Lockness.Koios.SubmitSpec qualified as SubmitSpec
 import Lockness.Koios.Surface (inScope)
+import Lockness.Koios.TokenSpec qualified as TokenSpec
 import Lockness.Koios.Transport
     ( HttpRequest (..)
     , HttpResponse (..)
@@ -81,6 +82,7 @@ spec = after_ assertNoUnrecordedRequest $ describe "Lockness.Koios" $ do
     describe "Lockness.Koios.Submit" $ do
         SubmitSpec.spec recordings
         LoopbackSpec.spec
+        TokenSpec.spec
     describe "surface" surface
 
 -- | A request no recording answered fails the example that made it.
@@ -506,6 +508,7 @@ surface = do
                        , ("configPageSize", True)
                        , ("configPageCeiling", True)
                        , ("configNetworkTime", True)
+                       , ("configTokenFile", True)
                        , ("PinnedNetworkTime", True)
                        , ("pinnedNetwork", True)
                        , ("pinnedTime", True)
@@ -787,7 +790,7 @@ configuration recordings = do
     it "refuses a base URL that is not one, naming it" $ do
         built <- Public.koiosProvider (defaultConfig preprod "not a url")
         fromLeft "built" built `shouldBe` "not a base URL: not a url"
-        transport <- httpTransport "not a url"
+        transport <- httpTransport (defaultConfig preprod "not a url")
         fromLeft "built" transport
             `shouldBe` "not a base URL: not a url"
     it "builds the live provider for a base URL" $

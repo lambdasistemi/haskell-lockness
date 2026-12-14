@@ -34,6 +34,11 @@ data Config
     {- ^ the pinned system start and era summaries that @network-time@ is
     answered from; without it that operation is not covered
     -}
+      , configTokenFile :: Maybe FilePath
+    {- ^ a file holding the token every request carries as
+    @Authorization: Bearer@, read once when a provider or a submitter is
+    built; without it no request carries an authorization header
+    -}
       }
     deriving stock (Eq, Show)
 
@@ -59,6 +64,7 @@ defaultConfig network url =
         , configPageSize = 1000
         , configPageCeiling = 100
         , configNetworkTime = Nothing
+        , configTokenFile = Nothing
         }
 
 -- | Why a configuration is refused.

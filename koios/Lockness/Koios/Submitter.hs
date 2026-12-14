@@ -32,6 +32,6 @@ configuration. Nothing is sent before the first submission.
 -}
 koiosSubmitter :: Config -> IO (Either Text Submitter)
 koiosSubmitter config =
-    httpTransport (configBaseUrl config) >>= \case
+    httpTransport config >>= \case
         Left reason -> pure (Left reason)
         Right transport -> koiosSubmitterVia transport config

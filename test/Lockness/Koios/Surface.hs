@@ -47,6 +47,7 @@ inScope =
                 , "configPageSize"
                 , "configPageCeiling"
                 , "configNetworkTime"
+                , "configTokenFile"
                 , "PinnedNetworkTime"
                 , "pinnedNetwork"
                 , "pinnedTime"

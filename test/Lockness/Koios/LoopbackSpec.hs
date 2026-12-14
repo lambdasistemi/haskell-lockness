@@ -21,6 +21,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.ByteString.Lazy qualified as LBS
 import Data.Text (Text)
 import Data.Text qualified as T
+import Lockness.Koios (defaultConfig)
 import Lockness.Koios qualified as Live
 import Lockness.Koios.Harness (preprod)
 import Lockness.Koios.Http (httpTransport)
@@ -75,7 +76,9 @@ spec = describe "the live transport against a loopback stand-in (Submit)" $ do
                 )
                 $ withLoopback (redirecting status)
                 $ \base seen -> do
-                    transport <- either (fail . T.unpack) pure =<< httpTransport base
+                    transport <-
+                        either (fail . T.unpack) pure
+                            =<< httpTransport (defaultConfig preprod base)
                     answer <-
                         transportSend
                             transport
@@ -132,7 +135,9 @@ spec = describe "the live transport against a loopback stand-in (Submit)" $ do
     describe "a read" $
         it "keeps the content type of JSON for a body of JSON" $
             withLoopback (replying 200 "[]") $ \base seen -> do
-                transport <- either (fail . T.unpack) pure =<< httpTransport base
+                transport <-
+                    either (fail . T.unpack) pure
+                        =<< httpTransport (defaultConfig preprod base)
                 _ <-
                     transportSend
                         transport
@@ -147,7 +152,9 @@ spec = describe "the live transport against a loopback stand-in (Submit)" $ do
                     `shouldBe` [Just "application/json"]
     it "builds the request the wire module makes" $
         withLoopback (replying 202 (jsonString txid)) $ \base seen -> do
-            transport <- either (fail . T.unpack) pure =<< httpTransport base
+            transport <-
+                either (fail . T.unpack) pure
+                    =<< httpTransport (defaultConfig preprod base)
             _ <- transportSend transport (submitTxRequest cbor)
             received <- seen
             fmap receivedBody received `shouldBe` [cbor]

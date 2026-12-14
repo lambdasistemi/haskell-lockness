@@ -141,6 +141,7 @@ test-suite unit-tests
     Lockness.Koios.ScriptRegisteredSpec
     Lockness.Koios.SubmitSpec
     Lockness.Koios.Surface
+    Lockness.Koios.TokenSpec
     Lockness.KoiosSpec
     Lockness.Seam.CapabilitySpec
     Lockness.Seam.CodecSpec

@@ -32,6 +32,7 @@ import Data.CaseInsensitive qualified as CI
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
+import Lockness.Koios.Config (Config (..))
 import Lockness.Koios.Transport
     ( HttpMethod (..)
     , HttpRequest (..)
@@ -46,9 +47,9 @@ import Network.HTTP.Client.TLS
     )
 import Network.HTTP.Types (hAccept, hContentType, statusCode)
 
--- | The transport over the Koios service at a base URL.
-httpTransport :: Text -> IO (Either Text Transport)
-httpTransport base = case H.parseRequest (T.unpack base) of
+-- | The transport over the Koios service of a configuration.
+httpTransport :: Config -> IO (Either Text Transport)
+httpTransport config = case H.parseRequest (T.unpack base) of
     Nothing -> pure (Left ("not a base URL: " <> base))
     Just _ -> do
         queries <- newTlsManager
@@ -57,6 +58,7 @@ httpTransport base = case H.parseRequest (T.unpack base) of
                 tlsManagerSettings{H.managerRetryableException = const False}
         pure (Right (Transport (send queries submissions)))
   where
+    base = configBaseUrl config
     send queries submissions request = do
         let manager = case httpBody request of
                 CborBody _ -> submissions
