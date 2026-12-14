@@ -34,16 +34,18 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Provider (..))
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 spec :: [Recording] -> Spec
 spec recordings = describe "protocol parameters" $ do
     it "answers the parameters the recorded answer states" $ do
-        Opened{openedExchange, openedRequests} <- openOver recordings
+        Opened{openedProvider, openedRequests} <- openOver recordings
         expected <- expectedJson "protocol-parameters.json"
         answer <-
-            exchangeProtocolParameters openedExchange ProtocolParametersRequest
+            providerProtocolParameters
+                openedProvider
+                (ProtocolParametersRequest preprod AtTip)
         fmap answerValue answer `shouldBe` Right (parametersOf expected)
         roundTrips (AnswerProtocolParameters <$> answer)
         openedRequests >>= (`shouldBe` [cliRequest])
@@ -55,22 +57,29 @@ spec recordings = describe "protocol parameters" $ do
     describe "a value outside its bound" $
         forM_ outOfBounds $ \(name, path, bad) ->
             it ("is not answered: " <> name) $ do
-                exchange <- exchangeOver (editing recordings (setAt path bad))
+                koios <- providerAnswering (editing recordings (setAt path bad))
                 answer <-
-                    exchangeProtocolParameters exchange ProtocolParametersRequest
+                    providerProtocolParameters
+                        koios
+                        (ProtocolParametersRequest preprod AtTip)
                 unavailableWith (T.intercalate "." path) answer
     describe "a missing parameter" $
         forM_ (leafPaths (recordedObject recordings)) $ \path ->
             it ("is not answered: " <> T.unpack (T.intercalate "." path)) $ do
-                exchange <- exchangeOver (editing recordings (deleteAt path))
+                koios <- providerAnswering (editing recordings (deleteAt path))
                 answer <-
-                    exchangeProtocolParameters exchange ProtocolParametersRequest
+                    providerProtocolParameters
+                        koios
+                        (ProtocolParametersRequest preprod AtTip)
                 unavailableWith (T.intercalate "." path <> " is missing") answer
     edgeSpec recordings
     it "does not answer a body that is not an object" $ do
-        exchange <- exchangeOver (editing recordings (const (Array V.empty)))
+        koios <-
+            providerAnswering (editing recordings (const (Array V.empty)))
         answer <-
-            exchangeProtocolParameters exchange ProtocolParametersRequest
+            providerProtocolParameters
+                koios
+                (ProtocolParametersRequest preprod AtTip)
         unavailableWith "not an object" answer
 
 -- ---------------------------------------------------------------------
@@ -465,14 +474,16 @@ edgeSpec :: [Recording] -> Spec
 edgeSpec recordings = describe "an execution price at the edge of its bound" $
     forM_ ratioEdges $ \(name, value, expected) ->
         it name $ do
-            exchange <-
-                exchangeOver
+            koios <-
+                providerAnswering
                     ( editing
                         recordings
                         (setAt ["executionUnitPrices", "priceMemory"] value)
                     )
             answer <-
-                exchangeProtocolParameters exchange ProtocolParametersRequest
+                providerProtocolParameters
+                    koios
+                    (ProtocolParametersRequest preprod AtTip)
             case expected of
                 Right ratio ->
                     fmap (priceMem . ppExecutionPrices . answerValue) answer

@@ -14,17 +14,17 @@ import Control.Monad (void)
 import Lockness.Koios.Harness
 import Lockness.Koios.Scripted
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..))
+import Lockness.Seam.Provider (Provider (..))
 import Test.Hspec (Spec, describe, it, shouldBe)
 
 spec :: [Recording] -> Spec
 spec recordings = describe "history" $
     it "is refused as not covered, by name, without asking Koios" $ do
-        Opened{openedExchange, openedRequests} <- openOver recordings
+        Opened{openedProvider, openedRequests} <- openOver recordings
         answer <-
-            exchangeHistory
-                openedExchange
-                (HistoryRequest assetBb41 Nothing Nothing)
+            providerHistory
+                openedProvider
+                (HistoryRequest preprod AtTip assetBb41 Nothing Nothing)
         void answer
             `shouldBe` Left (RefuseNotCovered (NotCoveredRefusal OperationHistory))
         openedRequests >>= (`shouldBe` [])

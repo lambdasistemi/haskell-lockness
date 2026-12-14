@@ -14,7 +14,7 @@ let
     unit-tests = {
       runtimeInputs = [ ];
       text = ''
-        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v1
+        export LOCKNESS_SEAM_CORPUS=${lockness}/contracts/seam/v2
         ${pkgs.lib.getExe components.tests.unit-tests}
       '';
     };

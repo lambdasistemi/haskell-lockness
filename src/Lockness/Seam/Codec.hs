@@ -1,6 +1,6 @@
 {- |
 Module      : Lockness.Seam.Codec
-Description : CBOR codecs of the Lockness seam data format, version one
+Description : CBOR codecs of the Lockness seam data format, version two
 Copyright   : (c) lambdasistemi, 2026
 License     : Apache-2.0
 
@@ -16,8 +16,8 @@ canonical order (shorter keys first, then bytewise).
 Records are closed maps: a key the format does not name is rejected, and so
 is a key given twice. The checks the format README lists as beyond what the
 CDDL says and that one object can decide are made by the decoder: an
-evidence kind is listed once in a profile, a session's binding agrees with
-its profile, and the ratios that are unit intervals have a numerator not
+evidence kind is listed once in a profile, a profile that binds no points
+lists none, and the ratios that are unit intervals have a numerator not
 above their denominator.
 
 Ledger bytes (outputs, transaction bodies, witness sets, auxiliary data and
@@ -41,12 +41,10 @@ module Lockness.Seam.Codec
 
       -- ** The rules a decoder starts from
     , requestCodec
-    , sessionCodec
     , answerCodec
     , refusalCodec
 
       -- ** Inputs
-    , acquisitionCodec
     , outputsRequestCodec
     , protocolParametersRequestCodec
     , tipRequestCodec
@@ -58,6 +56,8 @@ module Lockness.Seam.Codec
     , inclusionRequestCodec
     , transactionsRequestCodec
     , lineageRequestCodec
+    , profileRequestCodec
+    , pointsRequestCodec
 
       -- ** Answers
     , outputsAnswerCodec
@@ -71,10 +71,11 @@ module Lockness.Seam.Codec
     , inclusionAnswerCodec
     , transactionsAnswerCodec
     , lineageAnswerCodec
+    , profileAnswerCodec
+    , pointsAnswerCodec
 
       -- ** Refusals
     , unavailablePointRefusalCodec
-    , sessionEndedRefusalCodec
     , wrongNetworkRefusalCodec
     , notCoveredRefusalCodec
     , unavailableRefusalCodec
@@ -501,11 +502,6 @@ union key enc table =
                     Nothing -> failWith ("unknown " <> key <> " " <> tag)
                     Just handler -> handler term
 
--- | A rule that is a map with one operation name and nothing else.
-operationOnly :: Text -> a -> Codec a
-operationOnly name value =
-    record (value <$ fixed "operation" textC name)
-
 -- ---------------------------------------------------------------------
 -- Shared values
 
@@ -584,20 +580,7 @@ historicalTxC =
             <*> required "references" historicalReferences (listC outputEntryC)
 
 -- ---------------------------------------------------------------------
--- Session
-
-bindingC :: Codec Binding
-bindingC = Codec enc dec
-  where
-    enc = \case
-        Bound point -> TList [TString "bound", codecToTerm chainPointC point]
-        Unbound -> TList [TString "unbound"]
-    dec term = do
-        (tag, rest) <- tagged term
-        case (tag, rest) of
-            ("bound", [point]) -> Bound <$> codecFromTerm chainPointC point
-            ("unbound", []) -> Right Unbound
-            _ -> failWith ("not a binding: " <> tag)
+-- Profile and point selector
 
 evidenceKindName :: EvidenceKind -> Text
 evidenceKindName = \case
@@ -618,7 +601,7 @@ treeKindName = \case
 profileC :: Codec CapabilityProfile
 profileC =
     validated check . record $
-        fixed "version" word64C 1
+        fixed "version" word64C 2
             *> ( CapabilityProfile
                     <$> required "binds-points" profileBindsPoints boolC
                     <*> required
@@ -637,46 +620,18 @@ profileC =
             Left "an evidence kind is listed twice in a profile"
         | otherwise = Right profile
 
-atC :: Codec AcquireAt
-atC = Codec enc dec
+readAtC :: Codec ReadAt
+readAtC = Codec enc dec
   where
     enc = \case
-        AtLatest -> TList [TString "latest"]
         AtPoint point -> TList [TString "point", codecToTerm chainPointC point]
+        AtTip -> TList [TString "tip"]
     dec term = do
         (tag, rest) <- tagged term
         case (tag, rest) of
-            ("latest", []) -> Right AtLatest
             ("point", [point]) -> AtPoint <$> codecFromTerm chainPointC point
-            _ -> failWith ("not an acquisition point: " <> tag)
-
--- | The input of the operation that opens a session.
-acquisitionCodec :: Codec Acquisition
-acquisitionCodec =
-    record $
-        fixed "operation" textC "acquire"
-            *> ( Acquisition
-                    <$> required "network" acquireNetwork networkC
-                    <*> required "at" acquireAt atC
-               )
-
--- | The answer to an acquisition.
-sessionCodec :: Codec Session
-sessionCodec =
-    validated check . record $
-        Session
-            <$> required "session-id" sessionId textC
-            <*> required "network" sessionNetwork networkC
-            <*> required "binding" sessionBinding bindingC
-            <*> required "profile" sessionProfile profileC
-  where
-    check session =
-        case (sessionBinding session, profileBindsPoints (sessionProfile session)) of
-            (Bound _, False) ->
-                Left "a bound session whose profile binds no points"
-            (Unbound, True) ->
-                Left "an unbound session whose profile binds points"
-            _ -> Right session
+            ("tip", []) -> Right AtTip
+            _ -> failWith ("not a read point: " <> tag)
 
 -- ---------------------------------------------------------------------
 -- Evidence
@@ -742,25 +697,47 @@ outputsRequestCodec :: Codec OutputsRequest
 outputsRequestCodec =
     record $
         fixed "operation" textC "outputs"
-            *> (OutputsRequest <$> required "query" outputsQuery outputQueryC)
+            *> ( OutputsRequest
+                    <$> required "network" outputsNetwork networkC
+                    <*> required "at" outputsAt readAtC
+                    <*> required "query" outputsQuery outputQueryC
+               )
 
 -- | the codec of the request of the protocolParameters operation
 protocolParametersRequestCodec :: Codec ProtocolParametersRequest
 protocolParametersRequestCodec =
-    operationOnly "protocol-parameters" ProtocolParametersRequest
+    record $
+        fixed "operation" textC "protocol-parameters"
+            *> ( ProtocolParametersRequest
+                    <$> required "network" protocolParametersNetwork networkC
+                    <*> required "at" protocolParametersAt readAtC
+               )
 
 -- | the codec of the request of the tip operation
 tipRequestCodec :: Codec TipRequest
-tipRequestCodec = operationOnly "tip" TipRequest
+tipRequestCodec =
+    record $
+        fixed "operation" textC "tip"
+            *> (TipRequest <$> required "network" tipRequestNetwork networkC)
 
 -- | the codec of the request of the networkTime operation
 networkTimeRequestCodec :: Codec NetworkTimeRequest
-networkTimeRequestCodec = operationOnly "network-time" NetworkTimeRequest
+networkTimeRequestCodec =
+    record $
+        fixed "operation" textC "network-time"
+            *> ( NetworkTimeRequest
+                    <$> required "network" networkTimeNetwork networkC
+                    <*> required "at" networkTimeAt readAtC
+               )
 
 -- | the codec of the request of the servedNetwork operation
 servedNetworkRequestCodec :: Codec ServedNetworkRequest
 servedNetworkRequestCodec =
-    operationOnly "served-network" ServedNetworkRequest
+    record $
+        fixed "operation" textC "served-network"
+            *> ( ServedNetworkRequest
+                    <$> required "network" servedNetworkNetwork networkC
+               )
 
 -- | the codec of the request of the scriptRegistered operation
 scriptRegisteredRequestCodec :: Codec ScriptRegisteredRequest
@@ -768,7 +745,9 @@ scriptRegisteredRequestCodec =
     record $
         fixed "operation" textC "script-registered"
             *> ( ScriptRegisteredRequest
-                    <$> required "script" scriptRegisteredScript scriptHashC
+                    <$> required "network" scriptRegisteredNetwork networkC
+                    <*> required "at" scriptRegisteredAt readAtC
+                    <*> required "script" scriptRegisteredScript scriptHashC
                )
 
 -- | the codec of the request of the mintRecord operation
@@ -776,7 +755,11 @@ mintRecordRequestCodec :: Codec MintRecordRequest
 mintRecordRequestCodec =
     record $
         fixed "operation" textC "mint-record"
-            *> (MintRecordRequest <$> required "asset" mintRecordAsset assetC)
+            *> ( MintRecordRequest
+                    <$> required "network" mintRecordNetwork networkC
+                    <*> required "at" mintRecordAt readAtC
+                    <*> required "asset" mintRecordAsset assetC
+               )
 
 -- | the codec of the request of the history operation
 historyRequestCodec :: Codec HistoryRequest
@@ -784,7 +767,9 @@ historyRequestCodec =
     record $
         fixed "operation" textC "history"
             *> ( HistoryRequest
-                    <$> required "asset" historyAsset assetC
+                    <$> required "network" historyNetwork networkC
+                    <*> required "at" historyAt readAtC
+                    <*> required "asset" historyAsset assetC
                     <*> optional "from-height" historyFromHeight word64C
                     <*> optional "through-height" historyThroughHeight word64C
                )
@@ -795,7 +780,9 @@ inclusionRequestCodec =
     record $
         fixed "operation" textC "inclusion"
             *> ( InclusionRequest
-                    <$> required "tx-ids" inclusionTxIds (nonEmptyC txIdC)
+                    <$> required "network" inclusionNetwork networkC
+                    <*> required "at" inclusionAt readAtC
+                    <*> required "tx-ids" inclusionTxIds (nonEmptyC txIdC)
                )
 
 -- | the codec of the request of the transactions operation
@@ -804,7 +791,8 @@ transactionsRequestCodec =
     record $
         fixed "operation" textC "transactions"
             *> ( TransactionsRequest
-                    <$> required "tx-ids" transactionsTxIds (nonEmptyC txIdC)
+                    <$> required "network" transactionsNetwork networkC
+                    <*> required "tx-ids" transactionsTxIds (nonEmptyC txIdC)
                )
 
 -- | the codec of the request of the lineage operation
@@ -813,16 +801,34 @@ lineageRequestCodec =
     record $
         fixed "operation" textC "lineage"
             *> ( LineageRequest
-                    <$> required "from" lineageFrom txInputC
+                    <$> required "network" lineageNetwork networkC
+                    <*> required "from" lineageFrom txInputC
                     <*> required "frontier" lineageFrontier (listC txIdC)
                )
 
--- | The input of any operation, acquisition included.
+-- | the codec of the request of the profile operation
+profileRequestCodec :: Codec ProfileRequest
+profileRequestCodec =
+    record $
+        fixed "operation" textC "profile"
+            *> ( ProfileRequest
+                    <$> required "network" profileRequestNetwork networkC
+               )
+
+-- | the codec of the request of the points operation
+pointsRequestCodec :: Codec PointsRequest
+pointsRequestCodec =
+    record $
+        fixed "operation" textC "points"
+            *> ( PointsRequest
+                    <$> required "network" pointsRequestNetwork networkC
+               )
+
+-- | The input of any operation.
 requestCodec :: Codec Request
 requestCodec = union "operation" enc table
   where
     enc = \case
-        RequestAcquire x -> codecToTerm acquisitionCodec x
         RequestOutputs x -> codecToTerm outputsRequestCodec x
         RequestProtocolParameters x ->
             codecToTerm protocolParametersRequestCodec x
@@ -836,9 +842,10 @@ requestCodec = union "operation" enc table
         RequestInclusion x -> codecToTerm inclusionRequestCodec x
         RequestTransactions x -> codecToTerm transactionsRequestCodec x
         RequestLineage x -> codecToTerm lineageRequestCodec x
+        RequestProfile x -> codecToTerm profileRequestCodec x
+        RequestPoints x -> codecToTerm pointsRequestCodec x
     table =
-        [ ("acquire", alternativeOf RequestAcquire acquisitionCodec)
-        , ("outputs", alternativeOf RequestOutputs outputsRequestCodec)
+        [ ("outputs", alternativeOf RequestOutputs outputsRequestCodec)
         ,
             ( "protocol-parameters"
             , alternativeOf
@@ -869,6 +876,8 @@ requestCodec = union "operation" enc table
             , alternativeOf RequestTransactions transactionsRequestCodec
             )
         , ("lineage", alternativeOf RequestLineage lineageRequestCodec)
+        , ("profile", alternativeOf RequestProfile profileRequestCodec)
+        , ("points", alternativeOf RequestPoints pointsRequestCodec)
         ]
 
 alternativeOf
@@ -878,7 +887,9 @@ alternativeOf wrap codec = fmap wrap . codecFromTerm codec
 -- ---------------------------------------------------------------------
 -- Answers
 
--- | An answer: the operation, the session, the value and a witness.
+{- | An answer: the operation, the network and the point it was read at, the
+value and a witness.
+-}
 answerRecord
     :: Text
     -> Codec v
@@ -888,7 +899,8 @@ answerRecord operation valueCodec witnessFields =
     record $
         fixed "operation" textC operation
             *> ( OperationAnswer
-                    <$> required "session-id" answerSession textC
+                    <$> required "network" answerNetwork networkC
+                    <*> required "at" answerAt readAtC
                     <*> required "value" answerValue valueCodec
                     <*> focus answerWitness witnessFields
                )
@@ -899,6 +911,16 @@ witnessed
     -> RecordCodec (Maybe (NonEmpty e)) (Maybe (NonEmpty e))
 witnessed evidence = optional "witness" id (nonEmptyC evidence)
 
+{- | A witness appears only on an answer whose point is named: an answer at
+the tip carries none.
+-}
+noWitnessAtTip
+    :: OperationAnswer v (Maybe (NonEmpty e))
+    -> Either Text (OperationAnswer v (Maybe (NonEmpty e)))
+noWitnessAtTip answer = case (answerAt answer, answerWitness answer) of
+    (AtTip, Just _) -> Left "a witness on an answer at the tip"
+    _ -> Right answer
+
 -- | An answer that admits no witness: the key is an unknown key.
 unwitnessed :: RecordCodec () ()
 unwitnessed = pure ()
@@ -906,15 +928,17 @@ unwitnessed = pure ()
 -- | the codec of the answer of the outputs operation
 outputsAnswerCodec :: Codec OutputsAnswer
 outputsAnswerCodec =
-    answerRecord "outputs" (listC outputEntryC) (witnessed treeEvidenceC)
+    validated noWitnessAtTip $
+        answerRecord "outputs" (listC outputEntryC) (witnessed treeEvidenceC)
 
 -- | the codec of the answer of the protocolParameters operation
 protocolParametersAnswerCodec :: Codec ProtocolParametersAnswer
 protocolParametersAnswerCodec =
-    answerRecord
-        "protocol-parameters"
-        protocolParametersC
-        (witnessed protocolParametersEvidenceC)
+    validated noWitnessAtTip $
+        answerRecord
+            "protocol-parameters"
+            protocolParametersC
+            (witnessed protocolParametersEvidenceC)
 
 tipValueC :: Codec TipValue
 tipValueC =
@@ -957,10 +981,11 @@ networkTimeC =
 -- | the codec of the answer of the networkTime operation
 networkTimeAnswerCodec :: Codec NetworkTimeAnswer
 networkTimeAnswerCodec =
-    answerRecord
-        "network-time"
-        networkTimeC
-        (witnessed eraHistoryEvidenceC)
+    validated noWitnessAtTip $
+        answerRecord
+            "network-time"
+            networkTimeC
+            (witnessed eraHistoryEvidenceC)
 
 -- | the codec of the answer of the servedNetwork operation
 servedNetworkAnswerCodec :: Codec ServedNetworkAnswer
@@ -1026,17 +1051,71 @@ inclusionAnswerCodec :: Codec InclusionAnswer
 inclusionAnswerCodec =
     answerRecord "inclusion" (nonEmptyC inclusionResultC) unwitnessed
 
+transactionResultC :: Codec TransactionResult
+transactionResultC = Codec enc dec
+  where
+    enc = \case
+        TransactionFound material ->
+            TList [TString "found", codecToTerm txMaterialC material]
+        TransactionNotFound -> TList [TString "not-found"]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("found", [material]) ->
+                TransactionFound <$> codecFromTerm txMaterialC material
+            ("not-found", []) -> Right TransactionNotFound
+            _ -> failWith ("not a transaction result: " <> tag)
+
 -- | the codec of the answer of the transactions operation
 transactionsAnswerCodec :: Codec TransactionsAnswer
 transactionsAnswerCodec =
-    answerRecord "transactions" (nonEmptyC txMaterialC) unwitnessed
+    answerRecord "transactions" (nonEmptyC transactionResultC) unwitnessed
+
+lineageResultC :: Codec LineageResult
+lineageResultC = Codec enc dec
+  where
+    enc = \case
+        LineageWalk walk ->
+            TList [TString "walk", codecToTerm (listC txMaterialC) walk]
+        LineageNotFound -> TList [TString "not-found"]
+    dec term = do
+        (tag, rest) <- tagged term
+        case (tag, rest) of
+            ("walk", [walk]) ->
+                LineageWalk <$> codecFromTerm (listC txMaterialC) walk
+            ("not-found", []) -> Right LineageNotFound
+            _ -> failWith ("not a lineage result: " <> tag)
 
 -- | the codec of the answer of the lineage operation
 lineageAnswerCodec :: Codec LineageAnswer
 lineageAnswerCodec =
-    answerRecord "lineage" (listC txMaterialC) unwitnessed
+    answerRecord "lineage" lineageResultC unwitnessed
 
--- | The answer of any operation but the acquisition.
+-- | the codec of the answer of the profile operation
+profileAnswerCodec :: Codec ProfileAnswer
+profileAnswerCodec = answerRecord "profile" profileC unwitnessed
+
+nextMoveC :: Codec NextMove
+nextMoveC =
+    record $
+        NextMove
+            <$> required "blocks" nextMoveBlocks word64C
+            <*> required "seconds" nextMoveSeconds word64C
+
+heldPointC :: Codec HeldPoint
+heldPointC =
+    record $
+        HeldPoint
+            <$> required "point" heldPoint chainPointC
+            <*> required "since-moved" heldSinceMoved word64C
+            <*> required "next-move" heldNextMove nextMoveC
+
+-- | the codec of the answer of the points operation
+pointsAnswerCodec :: Codec PointsAnswer
+pointsAnswerCodec =
+    answerRecord "points" (listC heldPointC) unwitnessed
+
+-- | The answer of any operation.
 answerCodec :: Codec Answer
 answerCodec = union "operation" enc table
   where
@@ -1053,6 +1132,8 @@ answerCodec = union "operation" enc table
         AnswerInclusion x -> codecToTerm inclusionAnswerCodec x
         AnswerTransactions x -> codecToTerm transactionsAnswerCodec x
         AnswerLineage x -> codecToTerm lineageAnswerCodec x
+        AnswerProfile x -> codecToTerm profileAnswerCodec x
+        AnswerPoints x -> codecToTerm pointsAnswerCodec x
     table =
         [ ("outputs", alternativeOf AnswerOutputs outputsAnswerCodec)
         ,
@@ -1082,6 +1163,8 @@ answerCodec = union "operation" enc table
             , alternativeOf AnswerTransactions transactionsAnswerCodec
             )
         , ("lineage", alternativeOf AnswerLineage lineageAnswerCodec)
+        , ("profile", alternativeOf AnswerProfile profileAnswerCodec)
+        , ("points", alternativeOf AnswerPoints pointsAnswerCodec)
         ]
 
 -- ---------------------------------------------------------------------
@@ -1274,6 +1357,8 @@ operationNameText = \case
     OperationInclusion -> "inclusion"
     OperationTransactions -> "transactions"
     OperationLineage -> "lineage"
+    OperationProfile -> "profile"
+    OperationPoints -> "points"
 
 -- | the codec of the unavailablePoint refusal
 unavailablePointRefusalCodec :: Codec UnavailablePointRefusal
@@ -1283,15 +1368,6 @@ unavailablePointRefusalCodec =
             *> ( UnavailablePointRefusal
                     <$> required "network" unavailableNetwork networkC
                     <*> required "point" unavailablePoint chainPointC
-               )
-
--- | the codec of the sessionEnded refusal
-sessionEndedRefusalCodec :: Codec SessionEndedRefusal
-sessionEndedRefusalCodec =
-    record $
-        fixed "refusal" textC "session-ended"
-            *> ( SessionEndedRefusal
-                    <$> required "session-id" endedSessionId textC
                )
 
 -- | the codec of the wrongNetwork refusal
@@ -1325,14 +1401,13 @@ unavailableRefusalCodec =
                     <$> required "reason" unavailableReason textC
                )
 
--- | The five provider refusals.
+-- | The four provider refusals.
 refusalCodec :: Codec Refusal
 refusalCodec = union "refusal" enc table
   where
     enc = \case
         RefuseUnavailablePoint x ->
             codecToTerm unavailablePointRefusalCodec x
-        RefuseSessionEnded x -> codecToTerm sessionEndedRefusalCodec x
         RefuseWrongNetwork x -> codecToTerm wrongNetworkRefusalCodec x
         RefuseNotCovered x -> codecToTerm notCoveredRefusalCodec x
         RefuseUnavailable x -> codecToTerm unavailableRefusalCodec x
@@ -1340,10 +1415,6 @@ refusalCodec = union "refusal" enc table
         [
             ( "unavailable-point"
             , alternativeOf RefuseUnavailablePoint unavailablePointRefusalCodec
-            )
-        ,
-            ( "session-ended"
-            , alternativeOf RefuseSessionEnded sessionEndedRefusalCodec
             )
         ,
             ( "wrong-network"
@@ -1377,10 +1448,8 @@ rules :: Map Text RuleDecoder
 rules =
     Map.fromList
         [ ("request", rule requestCodec)
-        , ("session", rule sessionCodec)
         , ("answer", rule answerCodec)
         , ("refusal", rule refusalCodec)
-        , ("acquisition", rule acquisitionCodec)
         , ("outputs-request", rule outputsRequestCodec)
         , ("protocol-parameters-request", rule protocolParametersRequestCodec)
         , ("tip-request", rule tipRequestCodec)
@@ -1392,6 +1461,8 @@ rules =
         , ("inclusion-request", rule inclusionRequestCodec)
         , ("transactions-request", rule transactionsRequestCodec)
         , ("lineage-request", rule lineageRequestCodec)
+        , ("profile-request", rule profileRequestCodec)
+        , ("points-request", rule pointsRequestCodec)
         , ("outputs-answer", rule outputsAnswerCodec)
         , ("protocol-parameters-answer", rule protocolParametersAnswerCodec)
         , ("tip-answer", rule tipAnswerCodec)
@@ -1403,8 +1474,9 @@ rules =
         , ("inclusion-answer", rule inclusionAnswerCodec)
         , ("transactions-answer", rule transactionsAnswerCodec)
         , ("lineage-answer", rule lineageAnswerCodec)
+        , ("profile-answer", rule profileAnswerCodec)
+        , ("points-answer", rule pointsAnswerCodec)
         , ("unavailable-point-refusal", rule unavailablePointRefusalCodec)
-        , ("session-ended-refusal", rule sessionEndedRefusalCodec)
         , ("wrong-network-refusal", rule wrongNetworkRefusalCodec)
         , ("not-covered-refusal", rule notCoveredRefusalCodec)
         , ("unavailable-refusal", rule unavailableRefusalCodec)

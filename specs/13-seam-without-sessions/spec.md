@@ -25,7 +25,7 @@ Issue: https://github.com/lambdasistemi/haskell-lockness/issues/13
 ## Design references
 
 - lambdasistemi/lockness#43, section "Version one", and the Lockness design change that removes sessions from the seam (format, corpus, Lean model).
-- The Lockness seam format and example corpus, `contracts/seam/v1`, at the revision pinned in `flake.nix`.
+- The Lockness seam format and example corpus, `contracts/seam/v2`, at the revision pinned in `flake.nix`.
 
 ## Limits
 

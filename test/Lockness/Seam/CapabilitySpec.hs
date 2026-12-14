@@ -5,16 +5,15 @@
 module Lockness.Seam.CapabilitySpec (spec) where
 
 import Control.Exception (TypeError (..), evaluate, try)
-import Control.Monad (forM_, replicateM)
+import Control.Monad (forM_, replicateM, void)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import Lockness.Seam.Capability
-import Lockness.Seam.Corpus (loadCorpus)
 import Lockness.Seam.Memory
 import Lockness.Seam.Objects
-import Lockness.Seam.Session
+import Lockness.Seam.Reader
 import Lockness.Seam.TypeErrors
 import Test.Hspec
     ( Expectation
@@ -22,17 +21,15 @@ import Test.Hspec
     , describe
     , expectationFailure
     , it
-    , runIO
     , shouldBe
     )
 
 spec :: Spec
 spec = describe "Lockness.Seam.Capability" $ do
-    loaded <- runIO loadCorpus
     describe "type errors" $ do
-        describe "binding" (withFixtures loaded binding)
-        describe "evidence" (withFixtures loaded evidence)
-    describe "declared" (withFixtures loaded declared)
+        describe "named point" namedPoint
+        describe "evidence" evidence
+    describe "declared" declared
 
 -- ---------------------------------------------------------------------
 -- Code that must not compile
@@ -57,62 +54,58 @@ refused fragments action = do
                                 <> message
                             )
 
-acquireLatest :: Acquisition
-acquireLatest =
-    Acquisition{acquireNetwork = Network 42, acquireAt = AtLatest}
+network :: Network
+network = fixtureNetwork fixtures
 
--- | A provider declaring a session of the corpus.
-providing :: Fixtures -> Session -> IO Memory
-providing fixtures = memory . scriptFor fixtures
+point :: ChainPoint
+point = fixturePoint fixtures
 
-binding :: Fixtures -> Spec
-binding fixtures = do
-    let point = fixturePoint fixtures
-    it "code for a session of any profile cannot read the bound point" $ do
-        provider <- providing fixtures (fixtureBound fixtures)
-        refused ["Couldn't match", "boundPoint"] $ do
-            openSession needNothing (memoryProvider provider) acquireLatest $
-                \seam -> evaluate (pointOfAnySession seam)
+query :: OutputQuery
+query = QueryAddress (Address "address")
+
+-- | A provider that declares the profile and answers as the format asks.
+providing :: CapabilityProfile -> IO Memory
+providing = memory . serving
+
+namedPoint :: Spec
+namedPoint = do
+    it "code for a provider of any profile cannot name a point" $
+        refused ["Couldn't match", "atPoint"] $
+            void (evaluate (namedPointForAnyProfile point))
+    it "code for a provider that reads at no named point cannot name one" $
+        refused ["Couldn't match", "atPoint"] $
+            void (evaluate (namedPointForLayerZero point))
+    it "code that required nothing cannot name a point" $ do
+        provider <- providing bindingProfile
+        refused ["Couldn't match", "atPoint"] $
+            namedPointWithoutSnapshot
+                (memoryProvider provider)
+                network
+                point
+                query
+                >>= traverse evaluate
     it
-        "code for a session that binds no point cannot read the bound point"
-        $ do
-            provider <- providing fixtures (fixtureLayerZero fixtures)
-            refused ["Couldn't match", "boundPoint"] $ do
-                openSession needNothing (memoryProvider provider) acquireLatest $
-                    \seam -> case profileOf seam of
-                        SUnbound -> evaluate (pointOfUnbound seam)
-                        SBound _ -> fail "a session that binds points"
-    it "code that required nothing cannot read the bound point" $ do
-        provider <- providing fixtures (fixtureBound fixtures)
-        refused ["Couldn't match", "boundPoint"] $ do
-            opened <-
-                pointWithoutSnapshot
-                    (memoryProvider provider)
-                    acquireLatest
-            traverse evaluate opened
-    it "control: code written for a bound profile reads the point" $ do
-        provider <- providing fixtures (fixtureBound fixtures)
-        opened <-
-            openSession needNothing (memoryProvider provider) acquireLatest $
-                \seam -> case profileOf seam of
-                    SBound _ -> Just <$> evaluate (pointOfBound seam)
-                    SUnbound -> pure Nothing
-        opened `shouldBe` Right (Just point)
-    it "control: code that required a snapshot reads the bound point" $ do
-        provider <- providing fixtures (fixtureBound fixtures)
-        opened <-
-            pointWithSnapshot (memoryProvider provider) acquireLatest
-        opened `shouldBe` Right point
+        "control: code written for a provider that reads at named points names one"
+        $ void (evaluate (namedPointForBinding point))
+    it "control: code for a provider of any profile stands at the tip" $
+        void (evaluate tipForAnyProfile)
+    it "control: code that required a snapshot reads at a named point" $ do
+        provider <- providing bindingProfile
+        answered <-
+            namedPointWithSnapshot (memoryProvider provider) network point query
+        answered `shouldBe` Right (Right (fixtureEntries fixtures))
+        requests <- requestsReceived provider
+        requests
+            `shouldBe` [ RequestProfile (ProfileRequest network)
+                       , RequestOutputs (OutputsRequest network (AtPoint point) query)
+                       ]
 
 -- ---------------------------------------------------------------------
 
-evidence :: Fixtures -> Spec
-evidence fixtures = do
-    let provider = providing fixtures (fixtureBound fixtures)
-        query = case lookup OperationOutputs (fixtureRequests fixtures) of
-            Just (RequestOutputs q) -> q
-            _ -> error "no outputs request in the corpus"
-        evidenceOf profile = Just (Evidence profile 7 :| [])
+evidence :: Spec
+evidence = do
+    let provider = providing bindingProfile
+        evidenceOf kind = Just (Evidence kind 7 :| [])
     it "evidence of a kind the profile does not declare cannot be read" $
         refused
             [ "does not declare evidence of kind AddressCompleteness"
@@ -134,18 +127,12 @@ evidence fixtures = do
     it "code that required one kind cannot read another" $ do
         p <- provider
         refused ["AddressCompleteness", "witnessOfKind"] $
-            completenessWhenMembershipRequired
-                (memoryProvider p)
-                acquireLatest
-                query
+            completenessWhenMembershipRequired (memoryProvider p) network query
                 >>= traverse (evaluate . length)
     it "code that required nothing cannot read evidence" $ do
         p <- provider
         refused ["AddressMembership", "witnessOfKind"] $
-            membershipWhenNothingRequired
-                (memoryProvider p)
-                acquireLatest
-                query
+            membershipWhenNothingRequired (memoryProvider p) network query
                 >>= traverse (evaluate . length)
     it "control: evidence of a declared kind is read" $ do
         length (declaredKind Nothing) `shouldBe` 0
@@ -154,28 +141,24 @@ evidence fixtures = do
     it "control: code that required a kind reads that kind" $ do
         p <- provider
         read' <-
-            membershipWhenMembershipRequired
-                (memoryProvider p)
-                acquireLatest
-                query
+            membershipWhenMembershipRequired (memoryProvider p) network query
         fmap length read' `shouldBe` Right 1
 
 -- ---------------------------------------------------------------------
--- Row profile-from-declaration
+-- The profile a provider declares, as a type
 
-declared :: Fixtures -> Spec
-declared fixtures = do
-    let point = fixturePoint fixtures
-        everyKind = [minBound .. maxBound] :: [EvidenceKind]
+declared :: Spec
+declared = do
+    let everyKind = [minBound .. maxBound] :: [EvidenceKind]
         subsets =
             [ [k | (k, True) <- zip everyKind flags]
             | flags <- replicateM (length everyKind) [False, True]
             ]
-        -- a declaration: nothing bound, or bound and serving the kinds
+        -- a declaration: no named point, or named points and the kinds served
         declarations = Nothing : map Just subsets
-        sessionOf = \case
-            Nothing -> fixtureLayerZero fixtures
-            Just kinds -> declaringKinds point kinds (fixtureBound fixtures)
+        profileOfDeclaration = \case
+            Nothing -> layerZeroProfile
+            Just kinds -> profileOfKinds kinds
         expected snapshot required declaration =
             [SnapshotNotDeclared | snapshot, isNothing declaration]
                 <> [ EvidenceNotDeclared k
@@ -184,94 +167,83 @@ declared fixtures = do
                    , k `notElem` concat declaration
                    ]
     it
-        "the outcome is that of the declaration, for every declaration and requirement"
+        "the outcome is that of the declaration, for every declaration and requirement; the provider sees the profile query and nothing else"
         $ forM_ declarations
         $ \declaration ->
             forM_ [False, True] $ \snapshot ->
                 forM_ subsets $ \required -> do
-                    p <- memory (scriptFor fixtures (sessionOf declaration))
+                    p <- memory (serving (profileOfDeclaration declaration))
                     got <- case someRequirement snapshot required of
                         SomeRequirement requirement ->
-                            openSession
+                            withProvider
                                 requirement
+                                network
                                 (memoryProvider p)
-                                acquireLatest
-                                ( \seam ->
+                                ( \reader ->
                                     pure
-                                        ( seamPoint seam
-                                        , declaredKinds (profileOf seam)
+                                        ( case profileOf reader of
+                                            SUnbound -> False
+                                            SBound _ -> True
+                                        , declaredKinds (profileOf reader)
                                         )
                                 )
                     requests <- requestsReceived p
-                    requests `shouldBe` []
-                    let context =
-                            show (declaration, snapshot, required)
+                    requests `shouldBe` [RequestProfile (ProfileRequest network)]
+                    let context = show (declaration, snapshot, required)
                     case (expected snapshot required declaration, got) of
                         ([], Right seen) ->
                             (context, seen)
                                 `shouldBe` ( context
-                                           ,
-                                               ( point <$ declaration
-                                               , concat declaration
-                                               )
+                                           , (isJust declaration, concat declaration)
                                            )
                         (m : ms, Left (MissingCapabilities missing)) ->
                             (context, missing) `shouldBe` (context, m :| ms)
                         (_, other) ->
                             expectationFailure (context <> ": " <> show other)
     it
-        "two providers that behave alike and declare differently open differently"
+        "two providers that behave alike and declare differently read differently"
         $ do
             let required = someRequirement True []
-            unbound <-
-                opened (scriptFor fixtures (fixtureLayerZero fixtures)) required
-            bound <- opened (scriptFor fixtures (fixtureBound fixtures)) required
+            unbound <- opened (serving layerZeroProfile) required
+            bound <- opened (serving bindingProfile) required
             unbound
                 `shouldBe` Left (MissingCapabilities (SnapshotNotDeclared :| []))
             bound `shouldBe` Right ()
-    it "providers that declare alike open alike, whatever else they are" $ do
-        let session = fixtureBound fixtures
-            others =
-                [ session
-                , session{sessionId = "another-session"}
-                , session{sessionNetwork = Network 1}
-                ]
-            required = someRequirement True [AddressMembership]
-        outcomes <- mapM (\s -> opened (scriptFor fixtures s) required) others
-        outcomes `shouldBe` replicate (length others) (Right ())
     it "evidence a provider serves without declaring it is refused" $ do
-        -- the answers of the corpus carry witnesses; the layer-zero
-        -- declaration says there are none
-        p <- memory (scriptFor fixtures (fixtureLayerZero fixtures))
-        let request = requestFor fixtures OperationOutputs
+        -- the provider declares layer zero and still attaches a witness
+        p <-
+            memory
+                ( withAnswer
+                    OperationOutputs
+                    ( \case
+                        AnswerOutputs a ->
+                            AnswerOutputs
+                                a{answerWitness = Just (fixtureEvidence fixtures)}
+                        other -> other
+                    )
+                    (serving layerZeroProfile)
+                )
         answered <-
-            openSession needNothing (memoryProvider p) acquireLatest $
-                \seam -> ask seam request
+            withProvider needNothing network (memoryProvider p) $ \reader ->
+                askAtTip reader (requestFor OperationOutputs)
         answered
             `shouldBe` Right (Left (UndeclaredEvidence AddressMembership))
     it "a declaration says whether lineages are walked" $ do
         seen <- newIORef []
         forM_ [True, False] $ \flag -> do
-            let walks = fixtureBound fixtures
-                session =
-                    walks
-                        { sessionProfile =
-                            (sessionProfile walks){profileWalksLineage = flag}
+            p <-
+                memory
+                    (serving bindingProfile)
+                        { scriptProfile = bindingProfile{profileWalksLineage = flag}
                         }
-            p <- memory (scriptFor fixtures session)
             _ <-
-                openSession needNothing (memoryProvider p) acquireLatest $
-                    \seam -> do
-                        old <- readIORef seen
-                        writeIORef seen (old <> [seamWalksLineage seam])
+                withProvider needNothing network (memoryProvider p) $ \reader -> do
+                    old <- readIORef seen
+                    writeIORef seen (old <> [readerWalksLineage reader])
             pure ()
         readIORef seen >>= (`shouldBe` [True, False])
   where
-    opened :: Script -> SomeRequirement -> IO (Either OpenRefusal ())
+    opened :: Script -> SomeRequirement -> IO (Either ProfileRefusal ())
     opened script (SomeRequirement requirement) = do
         p <- memory script
-        openSession
-            requirement
-            (memoryProvider p)
-            acquireLatest
-            (\_ -> pure ())
+        withProvider requirement network (memoryProvider p) (\_ -> pure ())

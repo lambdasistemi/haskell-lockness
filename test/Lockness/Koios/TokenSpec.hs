@@ -21,7 +21,7 @@ import Data.ByteString.Char8 qualified as BC
 import Data.Either (fromLeft)
 import Data.Text qualified as T
 import Lockness.Koios qualified as Live
-import Lockness.Koios.Harness (latest, preprod)
+import Lockness.Koios.Harness (preprod)
 import Lockness.Koios.Http (httpTransport)
 import Lockness.Koios.Loopback (Received (..), withLoopback)
 import Lockness.Koios.Submitter (koiosSubmitter)
@@ -32,7 +32,7 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects (TipRequest (..))
-import Lockness.Seam.Provider (Exchange (..), Provider (..))
+import Lockness.Seam.Provider (Provider (..))
 import Lockness.Submit
     ( SignedTransaction (..)
     , SubmitResult
@@ -47,7 +47,6 @@ import System.IO (hClose, openBinaryTempFile)
 import Test.Hspec
     ( Spec
     , describe
-    , expectationFailure
     , it
     , shouldBe
     , shouldSatisfy
@@ -74,10 +73,7 @@ spec = describe "the token file (Submit)" $ do
                     provider <-
                         either (fail . T.unpack) pure
                             =<< Live.koiosProvider (withFile file base)
-                    acquired <- providerAcquire provider latest
-                    case acquired of
-                        Right (_, exchange) -> void (exchangeTip exchange TipRequest)
-                        Left refusal -> expectationFailure (show refusal)
+                    void (providerTip provider (TipRequest preprod))
                     received <- seen
                     received `shouldSatisfy` (not . null)
                     fmap authorizationOf received

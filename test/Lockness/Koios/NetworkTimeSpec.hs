@@ -8,7 +8,12 @@ The era history is pinned in the configuration (a plain JSON file of the
 fixtures, read here without the code under test). Koios is asked for its
 genesis only to refuse a pin that does not describe the network it serves.
 -}
-module Lockness.Koios.NetworkTimeSpec (spec, loadPinned) where
+module Lockness.Koios.NetworkTimeSpec
+    ( spec
+    , loadPinned
+    , providerEditedWith
+    , setGenesis
+    ) where
 
 import Control.Monad (forM_, unless, void)
 import Data.Aeson (Value (..), eitherDecodeFileStrict')
@@ -37,7 +42,7 @@ import Lockness.Koios.Transport
     , Transport (..)
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..), Provider (..))
+import Lockness.Seam.Provider (Provider (..))
 import System.FilePath ((</>))
 import Test.Hspec
     ( Spec
@@ -54,33 +59,36 @@ spec recordings = describe "network time" $ do
     let pin = PinnedNetworkTime preprod
         pinnedConfig = configured{configNetworkTime = Just (pin pinned)}
     it "answers the pinned material, without a witness" $ do
-        Opened{openedExchange, openedRequests} <-
+        Opened{openedProvider, openedRequests} <-
             openWith pinnedConfig recordings
-        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        answer <-
+            providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
         fmap answerValue answer `shouldBe` Right pinned
         fmap answerWitness answer `shouldBe` Right Nothing
         roundTrips (AnswerNetworkTime <$> answer)
         openedRequests >>= (`shouldBe` [genesisRequest])
     it "answers a pin whose last era is open" $ do
         let open = onLast (\era -> era{eraEnd = Nothing}) pinned
-        Opened{openedExchange} <-
+        Opened{openedProvider} <-
             openWith configured{configNetworkTime = Just (pin open)} recordings
-        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        answer <-
+            providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
         fmap answerValue answer `shouldBe` Right open
     it "is not covered when no era history is pinned, and asks nothing" $ do
-        Opened{openedExchange, openedRequests} <- openOver recordings
-        answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        Opened{openedProvider, openedRequests} <- openOver recordings
+        answer <-
+            providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
         void answer
             `shouldBe` Left (RefuseNotCovered (NotCoveredRefusal OperationNetworkTime))
         openedRequests >>= (`shouldBe` [])
     describe "a pin that disagrees with the genesis of Koios" $ do
         let refusing (name, part, edited) = it ("is refused: " <> name) $ do
-                exchange <-
-                    exchangeWith
+                koios <-
+                    providerEditedWith
                         recordings
                         pinnedConfig{configNetworkTime = Just (pin edited)}
                         id
-                answer <- exchangeNetworkTime exchange NetworkTimeRequest
+                answer <- providerNetworkTime koios (NetworkTimeRequest preprod AtTip)
                 unavailableWith part answer
         forM_
             [
@@ -107,8 +115,8 @@ spec recordings = describe "network time" $ do
             refusing
     describe "a genesis of Koios that disagrees with the pin" $ do
         let refusing (name, part, edit) = it ("is refused: " <> name) $ do
-                exchange <- exchangeWith recordings pinnedConfig edit
-                answer <- exchangeNetworkTime exchange NetworkTimeRequest
+                koios <- providerEditedWith recordings pinnedConfig edit
+                answer <- providerNetworkTime koios (NetworkTimeRequest preprod AtTip)
                 unavailableWith part answer
         forM_
             [ ("another network", "network", setGenesis "networkmagic" (String "2"))
@@ -139,10 +147,12 @@ spec recordings = describe "network time" $ do
             ]
             refusing
     it "checks the pin against Koios at every read" $ do
-        Opened{openedExchange, openedRequests} <-
+        Opened{openedProvider, openedRequests} <-
             openWith pinnedConfig recordings
-        _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
-        _ <- exchangeNetworkTime openedExchange NetworkTimeRequest
+        _ <-
+            providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
+        _ <-
+            providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
         openedRequests >>= (`shouldBe` [genesisRequest, genesisRequest])
     describe "the network a pin is taken from" $ do
         let earlierDiffer = onNth 0 (\e -> e{eraSafeZone = 1}) pinned
@@ -184,20 +194,18 @@ spec recordings = describe "network time" $ do
                         , configNetworkTime = Just (PinnedNetworkTime other pinned)
                         }
                     transport
-            acquired <- providerAcquire provider (Acquisition other AtLatest)
-            case acquired of
-                Left refusal -> fail (show refusal)
-                Right (_, exchange) -> do
-                    answer <- exchangeNetworkTime exchange NetworkTimeRequest
-                    unavailableWith "network" answer
+            answer <-
+                providerNetworkTime provider (NetworkTimeRequest other AtTip)
+            unavailableWith "network" answer
     describe "eras of no length before the active one" $ do
         let empty = EraSummary (EraBound 0 0 0) (Just (EraBound 0 0 0)) 21600 20000 0
             skipped =
                 pinned{systemEras = empty :| (empty : NE.toList (systemEras pinned))}
         it "are part of a pin that is accepted and answered" $ do
-            Opened{openedExchange} <-
+            Opened{openedProvider} <-
                 openWith configured{configNetworkTime = Just (pin skipped)} recordings
-            answer <- exchangeNetworkTime openedExchange NetworkTimeRequest
+            answer <-
+                providerNetworkTime openedProvider (NetworkTimeRequest preprod AtTip)
             fmap answerValue answer `shouldBe` Right skipped
         let faulty (name, bad, part) = it name $ do
                 (transport, _) <- scriptedTransport recordings
@@ -376,14 +384,14 @@ genesisRequest =
         , httpBody = NoBody
         }
 
--- | An exchange over the recordings with the genesis answer edited.
-exchangeWith
+-- | An koios over the recordings with the genesis answer edited.
+providerEditedWith
     :: [Recording]
     -> Config
     -> (Value -> Value)
-    -> IO Exchange
-exchangeWith recordings config edit = do
-    exchangeOverWith config $ \request ->
+    -> IO Provider
+providerEditedWith recordings config edit = do
+    providerAnsweringWith config $ \request ->
         if request == genesisRequest
             then case recordedBody recordings genesisRequest >>= Aeson.decodeStrict' of
                 Just rows ->

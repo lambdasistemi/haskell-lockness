@@ -16,7 +16,8 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Either (fromLeft)
 import Data.Foldable (for_)
-import Data.List (isInfixOf, sort)
+import Data.List (isInfixOf, sort, stripPrefix)
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -26,24 +27,22 @@ import Lockness.Seam.Codec
     , Codec
     , DecodeError (..)
     , Received
+    , answerCodec
     , decode
     , decodeByRule
+    , encode
     , encodeAny
     , outputsAnswerCodec
     , receivedValue
     , reemit
+    , refusalCodec
+    , requestCodec
     , ruleNames
     , transactionsAnswerCodec
     )
 import Lockness.Seam.Corpus
+import Lockness.Seam.Memory (Fixtures (..), fixtures, requestFor)
 import Lockness.Seam.Objects
-    ( OperationAnswer (..)
-    , Output (..)
-    , OutputEntry (..)
-    , TransactionBody (..)
-    , TxInput (..)
-    , TxMaterial (..)
-    )
 import Lockness.Seam.Rewrite (bignumForms, rewrite, taggedForms)
 import System.Directory
     ( createDirectory
@@ -54,7 +53,8 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
 import Test.Hspec
-    ( Spec
+    ( Expectation
+    , Spec
     , describe
     , expectationFailure
     , it
@@ -82,6 +82,7 @@ spec = describe "Lockness.Seam.Codec" $ do
         describe "round trip" (withCorpus loaded roundTrip)
         describe "coverage" (coverage loaded)
         describe "negative" (withCorpus loaded negative)
+    describe "version two" versionTwo
     describe "ledger bytes" (withCorpus loaded ledgerBytes)
     describe "uncovered branches" (withCorpus loaded uncoveredBranches)
 
@@ -111,6 +112,44 @@ decodeUnder rule bytes = case decodeByRule rule of
 
 accepted :: Text -> ByteString -> Bool
 accepted rule = either (const False) (const True) . decodeUnder rule
+
+{- | A rejection case fails for the reason it names and for no other: the
+bytes are refused, and the decoder's reason holds the words given. A decoder
+that refused them for another reason (a payload that is wrong in itself, say)
+does not satisfy it.
+-}
+rejectedFor :: Text -> ByteString -> String -> Expectation
+rejectedFor rule bytes reason = case decodeUnder rule bytes of
+    Right _ -> expectationFailure "the decoder accepted the bytes"
+    Left why
+        | reason `isInfixOf` why -> pure ()
+        | otherwise ->
+            expectationFailure
+                ("rejected for another reason than " <> show reason <> ": " <> why)
+
+-- | A rejection of the corpus-derived cases: one edit of an example and the reason.
+data Rejection = Rejection
+    { rejectionName :: String
+    -- ^ what the case says
+    , rejectionBase :: FilePath
+    -- ^ the example it edits, by path or by @rule:name@
+    , rejectionEdit :: Term -> Either String Term
+    -- ^ the one edit
+    , rejectionReason :: String
+    -- ^ words the decoder's reason must hold
+    }
+
+{- | The path of the example a base names: the path itself, or, for
+@rule:name@, the first valid example of that rule. The corpus decides which
+example it is; the checks that edit it do not depend on its contents, only on
+the rule it is an example of.
+-}
+resolveBase :: Corpus -> FilePath -> FilePath
+resolveBase corpus base = case stripPrefix "rule:" base of
+    Nothing -> base
+    Just rule -> case filter ((== T.pack rule) . exampleRule) (valid corpus) of
+        (e : _) -> examplePath e
+        [] -> "no valid example of the rule " <> rule
 
 decodeExample :: Corpus -> Example -> Either String AnyObject
 decodeExample corpus e =
@@ -157,8 +196,7 @@ coverage loaded = do
                         defined = definedRules (corpusCddl corpus)
                         expected = case union of
                             "request" ->
-                                "acquisition"
-                                    : filter ("-request" `T.isSuffixOf`) defined
+                                filter ("-request" `T.isSuffixOf`) defined
                             "answer" ->
                                 filter ("-answer" `T.isSuffixOf`) defined
                             _ -> filter ("-refusal" `T.isSuffixOf`) defined
@@ -310,21 +348,19 @@ negative corpus = do
             bytes <- orFail (bytesOf corpus (examplePath e))
             accepted (exampleRule e) bytes `shouldBe` False
     describe "beyond the CDDL" $ do
-        for_ beyondCddl $ \(name, basePath, edit) ->
-            it name $ do
-                baseExample <- orFail (find' basePath)
-                _ <- orFail (decodeExample corpus baseExample)
-                bytes <- orFail (bytesOf corpus basePath)
-                term <- orFail (readTerm bytes)
-                edited <- writeTerm <$> orFail (edit term)
-                edited `shouldNotBe` bytes
-                accepted (exampleRule baseExample) edited `shouldBe` False
-        it "bytes after the object are rejected" $ do
-            baseExample <- orFail (find' "valid/answer-tip.cbor")
+        for_ beyondCddl $ \rejection ->
+            it (rejectionName rejection) $ do
+                (rule, bytes) <-
+                    variant corpus (rejectionBase rejection) (rejectionEdit rejection)
+                rejectedFor rule bytes (rejectionReason rejection)
+        it "bytes after the object are rejected, for that reason" $ do
+            baseExample <- orFail (find' (resolveBase corpus "rule:tip-answer"))
             bytes <- orFail (bytesOf corpus (examplePath baseExample))
             _ <- orFail (decodeExample corpus baseExample)
-            accepted (exampleRule baseExample) (bytes <> BS.singleton 0)
-                `shouldBe` False
+            rejectedFor
+                (exampleRule baseExample)
+                (bytes <> BS.singleton 0)
+                "bytes after the object"
     describe "forms the CDDL types cannot produce" $ do
         it "the corpus has integers to write as bignums" $
             all (null . bignumForms) (examplesTerms corpus)
@@ -349,12 +385,13 @@ negative corpus = do
         (e : _) -> Right e
         [] -> Left ("no example " <> path)
 
-profileTerm :: Bool -> Term
-profileTerm binds =
+profileTerm :: Bool -> [Text] -> Term
+profileTerm binds kinds =
+    -- keys in the canonical order, so that the term is the encoder's own form
     TMap
-        [ (TString "version", TInt 1)
+        [ (TString "version", TInt 2)
+        , (TString "evidence", TList (map TString kinds))
         , (TString "binds-points", TBool binds)
-        , (TString "evidence", TList [])
         , (TString "walks-lineage", TBool False)
         ]
 
@@ -366,66 +403,69 @@ duplicateFirstKey :: Term -> Either String Term
 duplicateFirstKey (TMap (p : ps)) = Right (TMap (p : p : ps))
 duplicateFirstKey _ = Left "not a map"
 
-duplicateFirstItem :: Term -> Term
-duplicateFirstItem (TList (x : xs)) = TList (x : x : xs)
-duplicateFirstItem t = t
-
 -- | Rejections the README lists as beyond what the CDDL says.
-beyondCddl :: [(String, FilePath, Term -> Either String Term)]
+beyondCddl :: [Rejection]
 beyondCddl =
-    [
-        ( "a bound session whose profile binds no points"
-        , "valid/session-bound.cbor"
-        , editAt ["profile"] (const (profileTerm False))
+    [ Rejection
+        "a profile that binds no points and lists an evidence kind"
+        "rule:profile-answer"
+        (editAt ["value"] (const (profileTerm False ["address-membership"])))
+        "binds no points"
+    , Rejection
+        "an evidence kind listed twice in a profile"
+        "rule:profile-answer"
+        ( editAt
+            ["value"]
+            (const (profileTerm True ["address-membership", "address-membership"]))
         )
-    ,
-        ( "an unbound session whose profile binds points"
-        , "valid/session-bound.cbor"
-        , editAt ["binding"] (const (TList [TString "unbound"]))
-        )
-    ,
-        ( "an evidence kind listed twice in a profile"
-        , "valid/session-bound.cbor"
-        , editAt ["profile", "evidence"] duplicateFirstItem
-        )
-    ,
-        ( "an expansion rate above one"
-        , "valid/answer-protocol-parameters.cbor"
-        , editAt ["value", "expansion-rate"] (const (ratioTerm 3 2))
-        )
-    ,
-        ( "a pool voting threshold above one"
-        , "valid/answer-protocol-parameters.cbor"
-        , editAt
+        "listed twice"
+    , Rejection
+        "a profile of the first version of the format"
+        "rule:profile-answer"
+        (editAt ["value", "version"] (const (TInt 1)))
+        "version"
+    , Rejection
+        "an expansion rate above one"
+        "rule:protocol-parameters-answer"
+        (editAt ["value", "expansion-rate"] (const (ratioTerm 3 2)))
+        "a unit interval above one"
+    , Rejection
+        "a pool voting threshold above one"
+        "rule:protocol-parameters-answer"
+        ( editAt
             ["value", "pool-voting-thresholds", "committee-normal"]
             (const (ratioTerm 5 4))
         )
-    ,
-        ( "a drep voting threshold above one"
-        , "valid/answer-protocol-parameters.cbor"
-        , editAt
+        "a unit interval above one"
+    , Rejection
+        "a drep voting threshold above one"
+        "rule:protocol-parameters-answer"
+        ( editAt
             ["value", "drep-voting-thresholds", "treasury-withdrawal"]
             (const (ratioTerm 2 1))
         )
-    ,
-        ( "a zero denominator in the pledge influence"
-        , "valid/answer-protocol-parameters.cbor"
-        , editAt
+        "a unit interval above one"
+    , Rejection
+        "a zero denominator in the pledge influence"
+        "rule:protocol-parameters-answer"
+        ( editAt
             ["value", "pool-pledge-influence", "denominator"]
             (const (TInt 0))
         )
-    ,
-        ( "a zero denominator in an execution price"
-        , "valid/answer-protocol-parameters.cbor"
-        , editAt
+        "outside 1.."
+    , Rejection
+        "a zero denominator in an execution price"
+        "rule:protocol-parameters-answer"
+        ( editAt
             ["value", "execution-prices", "mem", "denominator"]
             (const (TInt 0))
         )
-    ,
-        ( "a map with a key twice"
-        , "valid/request-tip.cbor"
-        , duplicateFirstKey
-        )
+        "outside 1.."
+    , Rejection
+        "a map with a key twice"
+        "rule:tip-request"
+        duplicateFirstKey
+        "given twice"
     ]
 
 -- ---------------------------------------------------------------------
@@ -445,12 +485,16 @@ ledgerBytes corpus = do
                     orFail (decodeTyped transactionsAnswerCodec transactionsBytes)
                 OutputEntry{entryInput, entryOutput} <-
                     orFail (at (sliceEntry s) (answerValue (receivedValue outputs)))
-                TxMaterial{txBody = TransactionBody body} <-
+                found <-
                     orFail
                         ( at
                             (sliceTransaction s)
                             (NE.toList (answerValue (receivedValue transactions)))
                         )
+                TxMaterial{txBody = TransactionBody body} <- case found of
+                    TransactionFound material -> pure material
+                    TransactionNotFound ->
+                        expectationFailure "the transaction is not found" >> fail "not found"
                 slices <- orFail (outputSlices body)
                 slice <- orFail (at (sliceOutput s) slices)
                 entryOutput `shouldBe` Output slice
@@ -528,7 +572,7 @@ outputSlices body =
 -- ---------------------------------------------------------------------
 -- Branches of the CDDL that the pinned corpus has no example for
 
-{- | The corpus has a session whose profile lists every evidence kind and an
+{- | The corpus has a profile that lists every evidence kind and an
 outputs answer whose witness holds both asset evidence kinds, but none whose
 profile lists only the later kinds. That case is built from an example of
 the corpus with the one part changed that the CDDL allows, and each case
@@ -545,10 +589,11 @@ uncoveredBranches corpus = do
                     AnyObject _ received -> reemit received `shouldBe` bytes
                 encodeAny object `shouldBe` bytes
     describe "invalid" $
-        for_ invalidBranches $ \(name, base, edit) ->
-            it name $ do
-                (rule, bytes) <- variant corpus base edit
-                accepted rule bytes `shouldBe` False
+        for_ invalidBranches $ \rejection ->
+            it (rejectionName rejection) $ do
+                (rule, bytes) <-
+                    variant corpus (rejectionBase rejection) (rejectionEdit rejection)
+                rejectedFor rule bytes (rejectionReason rejection)
 
 -- | An example of the corpus with one edit, its rule and its new bytes.
 variant
@@ -558,64 +603,511 @@ variant
     -> IO (Text, ByteString)
 variant corpus base edit = do
     example <- case filter
-        ((== base) . examplePath)
+        ((== resolveBase corpus base) . examplePath)
         (manifestExamples (corpusManifest corpus)) of
         (e : _) -> pure e
         [] -> expectationFailure ("no example " <> base) >> fail base
-    bytes <- orFail (bytesOf corpus base)
+    bytes <- orFail (bytesOf corpus (examplePath example))
     _ <- orFail (decodeUnder (exampleRule example) bytes)
     edited <- writeTerm <$> orFail (readTerm bytes >>= edit)
     edited `shouldNotBe` bytes
     pure (exampleRule example, edited)
 
-evidenceList :: [Text] -> Term -> Either String Term
-evidenceList kinds = editAt ["profile", "evidence"] (const (TList (map TString kinds)))
+evidenceList :: Bool -> [Text] -> Term -> Either String Term
+evidenceList binds kinds = editAt ["value"] (const (profileTerm binds kinds))
 
+{- | The answer with a witness of one evidence object of the given kind,
+whatever witness it had.
+-}
 witnessKind :: Text -> Term -> Either String Term
-witnessKind kind = editAt ["witness"] $ \case
-    TList (TMap pairs : rest) ->
-        TList
+witnessKind kind = \case
+    TMap pairs ->
+        Right
             ( TMap
-                [ (k, if k == TString "kind" then TString kind else v) | (k, v) <- pairs
-                ]
-                : rest
+                ( [(k, v) | (k, v) <- pairs, k /= TString "witness"]
+                    <> [(TString "witness", TList [evidence])]
+                )
             )
-    other -> other
+    _ -> Left "not a map"
+  where
+    evidence =
+        TMap
+            [ (TString "kind", TString kind)
+            , (TString "partner-root", TBytes (BS.replicate 32 0))
+            , (TString "proof", TBytes (BS.pack [1]))
+            ]
 
 validBranches :: [(String, FilePath, Term -> Either String Term)]
 validBranches =
     [
         ( "a profile that lists the later kinds"
-        , "valid/session-bound.cbor"
-        , evidenceList ["protocol-parameters", "era-history"]
+        , "rule:profile-answer"
+        , evidenceList True ["protocol-parameters", "era-history"]
         )
     ]
 
-invalidBranches :: [(String, FilePath, Term -> Either String Term)]
+invalidBranches :: [Rejection]
 invalidBranches =
-    [
-        ( "a later kind listed twice"
-        , "valid/session-bound.cbor"
-        , evidenceList ["protocol-parameters", "protocol-parameters"]
-        )
-    ,
-        ( "a later kind in a profile that binds no points"
-        , "valid/session-layer-zero.cbor"
-        , evidenceList ["era-history"]
-        )
-    ,
-        ( "an outputs witness of protocol parameters"
-        , "valid/answer-outputs-bound-witness.cbor"
-        , witnessKind "protocol-parameters"
-        )
-    ,
-        ( "an outputs witness of the era history"
-        , "valid/answer-outputs-bound-witness.cbor"
-        , witnessKind "era-history"
-        )
-    ,
-        ( "an outputs witness of an unknown asset kind"
-        , "valid/answer-outputs-bound-witness.cbor"
-        , witnessKind "asset-nonsense"
-        )
+    [ Rejection
+        "a later kind listed twice"
+        "rule:profile-answer"
+        (evidenceList True ["protocol-parameters", "protocol-parameters"])
+        "listed twice"
+    , Rejection
+        "a later kind in a profile that binds no points"
+        "rule:profile-answer"
+        (evidenceList False ["era-history"])
+        "binds no points"
+    , Rejection
+        "an outputs witness of protocol parameters"
+        "rule:outputs-answer"
+        (witnessKind "protocol-parameters")
+        "unknown name protocol-parameters"
+    , Rejection
+        "an outputs witness of the era history"
+        "rule:outputs-answer"
+        (witnessKind "era-history")
+        "unknown name era-history"
+    , Rejection
+        "an outputs witness of an unknown asset kind"
+        "rule:outputs-answer"
+        (witnessKind "asset-nonsense")
+        "unknown name asset-nonsense"
     ]
+
+-- ---------------------------------------------------------------------
+-- Objects of version two, built here and compared with their wire form
+
+{- | The corpus of version two is the authority. These cases state, from the
+data model of the format, the encoding of what version two adds: the network
+and the point of a request, the network and the point of a state answer, the
+found and not-found entries, the walk and the profile and points answers. The
+expected bytes are written as generic CBOR terms in canonical key order,
+never produced by the encoder under test.
+-}
+versionTwo :: Spec
+versionTwo = do
+    describe "requests carry the network, state reads the point" $ do
+        encodes
+            "a state read at the tip"
+            requestCodec
+            (RequestProtocolParameters (ProtocolParametersRequest net AtTip))
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "protocol-parameters")
+                ]
+            )
+        encodes
+            "a state read at a named point"
+            requestCodec
+            (RequestNetworkTime (NetworkTimeRequest net (AtPoint point)))
+            ( TMap
+                [ (TString "at", TList [TString "point", pointTerm])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "network-time")
+                ]
+            )
+        encodes
+            "an archive read names no point"
+            requestCodec
+            (RequestTransactions (TransactionsRequest net (txA :| [])))
+            ( TMap
+                [ (TString "tx-ids", TList [TBytes (idBytes txA)])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "transactions")
+                ]
+            )
+        encodes
+            "a provider read names only the network"
+            requestCodec
+            (RequestPoints (PointsRequest net))
+            ( TMap
+                [ (TString "network", TInt 1)
+                , (TString "operation", TString "points")
+                ]
+            )
+        encodes
+            "the profile query"
+            requestCodec
+            (RequestProfile (ProfileRequest net))
+            ( TMap
+                [ (TString "network", TInt 1)
+                , (TString "operation", TString "profile")
+                ]
+            )
+        rejectsWhen
+            "a request without its network"
+            requestCodec
+            (RequestTip (TipRequest net))
+            (dropKey "network")
+            "missing key network"
+        rejectsWhen
+            "a state read without its point"
+            requestCodec
+            (RequestProtocolParameters (ProtocolParametersRequest net AtTip))
+            (dropKey "at")
+            "missing key at"
+        rejectsWhen
+            "an archive read that names a point"
+            requestCodec
+            (RequestTransactions (TransactionsRequest net (txA :| [])))
+            (addKey "at" (TList [TString "tip"]))
+            "unknown key at"
+        rejectsWhen
+            "the operation that opened a session"
+            requestCodec
+            (RequestTip (TipRequest net))
+            (setKey "operation" (TString "acquire"))
+            "unknown operation acquire"
+    describe "answers state the network and the point" $ do
+        encodes
+            "a state answer bound to a point"
+            answerCodec
+            ( AnswerScriptRegistered
+                (OperationAnswer net (AtPoint point) True ())
+            )
+            ( TMap
+                [ (TString "at", TList [TString "point", pointTerm])
+                , (TString "value", TBool True)
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "script-registered")
+                ]
+            )
+        encodes
+            "a state answer bound to the tip"
+            answerCodec
+            (AnswerScriptRegistered (OperationAnswer net AtTip False ()))
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                , (TString "value", TBool False)
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "script-registered")
+                ]
+            )
+        rejectsWhen
+            "an outputs answer at the tip with a witness"
+            answerCodec
+            ( AnswerOutputs
+                ( OperationAnswer
+                    net
+                    (AtPoint point)
+                    []
+                    ( Just
+                        ( TreeEvidence TreeAddressMembership (BS.replicate 32 1) (Proof "p")
+                            :| []
+                        )
+                    )
+                )
+            )
+            (setKey "at" (TList [TString "tip"]))
+            "witness"
+        rejectsWhen
+            "a network time answer at the tip with a witness"
+            answerCodec
+            ( AnswerNetworkTime
+                ( OperationAnswer
+                    net
+                    (AtPoint point)
+                    ( NetworkTime
+                        0
+                        (EraSummary (EraBound 0 0 0) Nothing 432000 1000 129600 :| [])
+                    )
+                    (Just (EraHistoryEvidence (Proof "p") :| []))
+                )
+            )
+            (setKey "at" (TList [TString "tip"]))
+            "witness"
+        encodes
+            "an outputs answer at the tip without a witness"
+            answerCodec
+            (AnswerOutputs (OperationAnswer net AtTip [] Nothing))
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                , (TString "value", TList [])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "outputs")
+                ]
+            )
+        rejectsWhen
+            "a state answer without the point it was bound to"
+            answerCodec
+            (AnswerScriptRegistered (OperationAnswer net AtTip True ()))
+            (dropKey "at")
+            "missing key at"
+        rejectsWhen
+            "an answer that names a session"
+            answerCodec
+            (AnswerServedNetwork (OperationAnswer net AtTip net ()))
+            (addKey "session-id" (TString "s"))
+            "unknown key session-id"
+        rejectsWhen
+            "an archive answer without the point it was read at"
+            answerCodec
+            ( AnswerTransactions
+                (OperationAnswer net AtTip (TransactionNotFound :| []) ())
+            )
+            (dropKey "at")
+            "missing key at"
+        rejectsWhen
+            "a provider answer without its network"
+            answerCodec
+            (AnswerServedNetwork (OperationAnswer net AtTip net ()))
+            (dropKey "network")
+            "missing key network"
+        encodes
+            "transactions found and not found, in order"
+            answerCodec
+            ( AnswerTransactions
+                ( OperationAnswer
+                    net
+                    (AtPoint point)
+                    ( TransactionFound materialA
+                        :| [TransactionNotFound, TransactionFound materialB]
+                    )
+                    ()
+                )
+            )
+            ( TMap
+                [ (TString "at", TList [TString "point", pointTerm])
+                ,
+                    ( TString "value"
+                    , TList
+                        [ TList [TString "found", materialTerm materialA]
+                        , TList [TString "not-found"]
+                        , TList [TString "found", materialTerm materialB]
+                        ]
+                    )
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "transactions")
+                ]
+            )
+        encodes
+            "a lineage walk"
+            answerCodec
+            ( AnswerLineage
+                ( OperationAnswer
+                    net
+                    (AtPoint point)
+                    (LineageWalk [materialA, materialB])
+                    ()
+                )
+            )
+            ( TMap
+                [ (TString "at", TList [TString "point", pointTerm])
+                ,
+                    ( TString "value"
+                    , TList
+                        [ TString "walk"
+                        , TList [materialTerm materialA, materialTerm materialB]
+                        ]
+                    )
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "lineage")
+                ]
+            )
+        encodes
+            "a lineage the archive does not hold"
+            answerCodec
+            (AnswerLineage (OperationAnswer net AtTip LineageNotFound ()))
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                , (TString "value", TList [TString "not-found"])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "lineage")
+                ]
+            )
+        encodes
+            "the profile"
+            answerCodec
+            ( AnswerProfile
+                ( OperationAnswer
+                    net
+                    AtTip
+                    ( CapabilityProfile
+                        { profileBindsPoints = True
+                        , profileEvidence = [AddressMembership, EraHistoryKind]
+                        , profileWalksLineage = False
+                        }
+                    )
+                    ()
+                )
+            )
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                ,
+                    ( TString "value"
+                    , TMap
+                        [ (TString "version", TInt 2)
+                        ,
+                            ( TString "evidence"
+                            , TList [TString "address-membership", TString "era-history"]
+                            )
+                        , (TString "binds-points", TBool True)
+                        , (TString "walks-lineage", TBool False)
+                        ]
+                    )
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "profile")
+                ]
+            )
+        encodes
+            "two held points, each with its since-moved and next-move"
+            answerCodec
+            ( AnswerPoints
+                ( OperationAnswer
+                    net
+                    AtTip
+                    [ HeldPoint point 7 (NextMove 1 20)
+                    , HeldPoint otherPoint 431 (NextMove 12 240)
+                    ]
+                    ()
+                )
+            )
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                ,
+                    ( TString "value"
+                    , TList
+                        [ heldTerm point 7 1 20
+                        , heldTerm otherPoint 431 12 240
+                        ]
+                    )
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "points")
+                ]
+            )
+        encodes
+            "no held point"
+            answerCodec
+            (AnswerPoints (OperationAnswer net AtTip [] ()))
+            ( TMap
+                [ (TString "at", TList [TString "tip"])
+                , (TString "value", TList [])
+                , (TString "network", TInt 1)
+                , (TString "operation", TString "points")
+                ]
+            )
+    describe "refusals" $ do
+        encodes
+            "a point the provider does not hold"
+            refusalCodec
+            ( RefuseUnavailablePoint
+                UnavailablePointRefusal
+                    { unavailableNetwork = net
+                    , unavailablePoint = point
+                    }
+            )
+            ( TMap
+                [ (TString "point", pointTerm)
+                , (TString "network", TInt 1)
+                , (TString "refusal", TString "unavailable-point")
+                ]
+            )
+        rejectsWhen
+            "the refusal of a session that is over"
+            refusalCodec
+            ( RefuseNotCovered
+                NotCoveredRefusal{notCoveredOperation = OperationPoints}
+            )
+            (setKey "refusal" (TString "session-ended"))
+            "unknown refusal session-ended"
+        encodes
+            "not-covered names any of the thirteen operations"
+            refusalCodec
+            ( RefuseNotCovered
+                NotCoveredRefusal{notCoveredOperation = OperationPoints}
+            )
+            ( TMap
+                [ (TString "refusal", TString "not-covered")
+                , (TString "operation", TString "points")
+                ]
+            )
+    describe "decode after encode is the identity, for every operation" $
+        for_ [minBound .. maxBound :: OperationName] $ \operation ->
+            it (show operation) $ do
+                let request = requestFor operation
+                    bytes = encode requestCodec request
+                fmap receivedValue (decode requestCodec bytes)
+                    `shouldBe` Right request
+  where
+    net = Network 1
+    point = fixturePoint fixtures
+    otherPoint = fixtureOtherPoint fixtures
+    ((txA, materialA), (_, materialB)) = case NE.toList (fixtureTransactions fixtures) of
+        (a : b : _) -> (a, b)
+        _ -> error "two transactions in the fixtures"
+    idBytes (TxId b) = b
+    pointTerm = chainPointTerm point
+    chainPointTerm (ChainPoint slot (BlockHash h)) =
+        TMap
+            [ (TString "slot", TInt (fromIntegral slot))
+            , (TString "block-hash", TBytes h)
+            ]
+    heldTerm p since blocks seconds =
+        TMap
+            [ (TString "point", chainPointTerm p)
+            ,
+                ( TString "next-move"
+                , TMap
+                    [(TString "blocks", TInt blocks), (TString "seconds", TInt seconds)]
+                )
+            , (TString "since-moved", TInt since)
+            ]
+    materialTerm
+        TxMaterial
+            { txBody = TransactionBody b
+            , txWitnesses = WitnessSet w
+            , txAuxiliary
+            , txValid
+            } =
+            TMap
+                ( [(TString "body", TBytes b), (TString "valid", TBool txValid)]
+                    <> [ (TString "auxiliary", TBytes a)
+                       | Just (AuxiliaryData a) <- [txAuxiliary]
+                       ]
+                    <> [(TString "witnesses", TBytes w)]
+                )
+    encodes :: (Eq a, Show a) => String -> Codec a -> a -> Term -> Spec
+    encodes name codec value term = it ("encodes " <> name) $ do
+        let wire = writeTerm term
+        encode codec value `shouldBe` wire
+        fmap receivedValue (decode codec wire) `shouldBe` Right value
+        fmap reemit (decode codec wire) `shouldBe` Right wire
+    -- A rejection case: the object is valid, one edit makes it invalid, and
+    -- the decoder refuses it for the reason named and for no other.
+    rejectsWhen
+        :: (Eq a, Show a)
+        => String
+        -> Codec a
+        -> a
+        -> (Term -> Term)
+        -> String
+        -> Spec
+    rejectsWhen name codec base edit reason = it ("rejects " <> name) $ do
+        let wire = encode codec base
+        fmap receivedValue (decode codec wire) `shouldBe` Right base
+        term <- orFail (readTerm wire)
+        let edited = writeTerm (edit term)
+        edited `shouldNotBe` wire
+        case decode codec edited of
+            Right _ -> expectationFailure "the decoder accepted the bytes"
+            Left (DecodeError why)
+                | reason `isInfixOf` T.unpack why -> pure ()
+                | otherwise ->
+                    expectationFailure
+                        ( "rejected for another reason than "
+                            <> show reason
+                            <> ": "
+                            <> T.unpack why
+                        )
+    dropKey key = \case
+        TMap pairs -> TMap [(k, v) | (k, v) <- pairs, k /= TString key]
+        other -> other
+    addKey key value = \case
+        TMap pairs -> TMap (pairs <> [(TString key, value)])
+        other -> other
+    setKey key value = \case
+        TMap pairs ->
+            TMap [(k, if k == TString key then value else v) | (k, v) <- pairs]
+        other -> other

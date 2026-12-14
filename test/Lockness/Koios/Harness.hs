@@ -12,15 +12,13 @@ module Lockness.Koios.Harness
     ( fixtureDirectory
     , preprod
     , configured
-    , latest
     , Opened (..)
     , providerOver
     , providerWith
     , openOver
     , openWith
-    , exchangeOver
-    , exchangeOverWith
-    , exchangeVia
+    , providerAnswering
+    , providerAnsweringWith
     , expectedEntry
     , cborOf
     , materialOf
@@ -29,6 +27,8 @@ module Lockness.Koios.Harness
     , textField
     , number
     , roundTrips
+    , answerMetadata
+    , answerViolations
     , hexTxId
     , txId9c82
     , txIdE8f6
@@ -66,6 +66,7 @@ import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.IORef (IORef, modifyIORef', newIORef)
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toBoundedInteger)
 import Data.Text (Text)
@@ -91,8 +92,9 @@ import Lockness.Seam.Codec
     , receivedValue
     )
 import Lockness.Seam.Objects
-import Lockness.Seam.Provider (Exchange (..), Provider (..))
+import Lockness.Seam.Provider (Provider (..))
 import System.FilePath ((</>))
+import System.IO.Unsafe (unsafePerformIO)
 import Test.Hspec
     ( Expectation
     , expectationFailure
@@ -113,12 +115,9 @@ configured =
         { configPageSize = 20
         }
 
-latest :: Acquisition
-latest = Acquisition{acquireNetwork = preprod, acquireAt = AtLatest}
-
+-- | A provider over recordings, and the requests it sent to Koios.
 data Opened = Opened
-    { openedSession :: Session
-    , openedExchange :: Exchange
+    { openedProvider :: Provider
     , openedRequests :: IO [HttpRequest]
     }
 
@@ -128,39 +127,34 @@ providerOver = providerWith configured
 -- | A provider over a transport, with the given configuration.
 providerWith :: Config -> Transport -> IO Provider
 providerWith config transport =
-    koiosProviderVia transport config
-        >>= either (fail . T.unpack) pure
+    checked
+        <$> ( koiosProviderVia transport config
+                >>= either (fail . T.unpack) pure
+            )
 
 openOver :: [Recording] -> IO Opened
 openOver = openWith configured
 
--- | A session over the recordings, with the given configuration.
+-- | A provider over the recordings, with the given configuration.
 openWith :: Config -> [Recording] -> IO Opened
 openWith config recordings = do
     (transport, seen) <- scriptedTransport recordings
     provider <- providerWith config transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (session, exchange) -> pure (Opened session exchange seen)
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
+    pure (Opened provider seen)
 
--- | An exchange over a transport given by its answering function.
-exchangeOver
-    :: (HttpRequest -> IO (Either Text HttpResponse)) -> IO Exchange
-exchangeOver = exchangeOverWith configured
+-- | A provider over a transport given by its answering function.
+providerAnswering
+    :: (HttpRequest -> IO (Either Text HttpResponse)) -> IO Provider
+providerAnswering = providerAnsweringWith configured
 
 -- | The same, with the given configuration.
-exchangeOverWith
+providerAnsweringWith
     :: Config
     -> (HttpRequest -> IO (Either Text HttpResponse))
-    -> IO Exchange
-exchangeOverWith config answer = do
+    -> IO Provider
+providerAnsweringWith config answer = do
     (transport, _) <- replying answer
-    provider <- providerWith config transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (_, exchange) -> pure exchange
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
+    providerWith config transport
 
 {- | The output an input names: its bytes cut out of the recorded creating
 transaction by the oracle.
@@ -217,11 +211,117 @@ number key _ = error ("no number field " <> T.unpack key)
 -- ---------------------------------------------------------------------
 -- The codec
 
--- | An answer, encoded and decoded again, is the same answer.
+{- | The network and the point an answer says it was read at, whatever the
+operation. Koios holds no named point: every answer it gives is read at the
+tip.
+-}
+answerMetadata :: Answer -> (Network, ReadAt)
+answerMetadata = \case
+    AnswerOutputs a -> (answerNetwork a, answerAt a)
+    AnswerProtocolParameters a -> (answerNetwork a, answerAt a)
+    AnswerTip a -> (answerNetwork a, answerAt a)
+    AnswerNetworkTime a -> (answerNetwork a, answerAt a)
+    AnswerServedNetwork a -> (answerNetwork a, answerAt a)
+    AnswerScriptRegistered a -> (answerNetwork a, answerAt a)
+    AnswerMintRecord a -> (answerNetwork a, answerAt a)
+    AnswerHistory a -> (answerNetwork a, answerAt a)
+    AnswerInclusion a -> (answerNetwork a, answerAt a)
+    AnswerTransactions a -> (answerNetwork a, answerAt a)
+    AnswerLineage a -> (answerNetwork a, answerAt a)
+    AnswerProfile a -> (answerNetwork a, answerAt a)
+    AnswerPoints a -> (answerNetwork a, answerAt a)
+
+{- | Every answer a provider of this harness gave whose network is not the
+one of its request or whose point is not the tip. The spec fails an example
+that leaves one here: the check is made on every answer of every case, not
+on the ones a case chose to compare.
+-}
+answerViolations :: IORef [String]
+answerViolations = unsafePerformIO (newIORef [])
+{-# NOINLINE answerViolations #-}
+
+{- | The provider with each operation watched: every answer is noted in
+'answerViolations' unless it names the network of its request and the tip.
+-}
+checked :: Provider -> Provider
+checked p =
+    Provider
+        { providerOutputs =
+            watch AnswerOutputs outputsNetwork (providerOutputs p)
+        , providerProtocolParameters =
+            watch
+                AnswerProtocolParameters
+                protocolParametersNetwork
+                (providerProtocolParameters p)
+        , providerNetworkTime =
+            watch AnswerNetworkTime networkTimeNetwork (providerNetworkTime p)
+        , providerScriptRegistered =
+            watch
+                AnswerScriptRegistered
+                scriptRegisteredNetwork
+                (providerScriptRegistered p)
+        , providerMintRecord =
+            watch AnswerMintRecord mintRecordNetwork (providerMintRecord p)
+        , providerHistory =
+            watch AnswerHistory historyNetwork (providerHistory p)
+        , providerInclusion =
+            watch AnswerInclusion inclusionNetwork (providerInclusion p)
+        , providerTransactions =
+            watch AnswerTransactions transactionsNetwork (providerTransactions p)
+        , providerLineage =
+            watch AnswerLineage lineageNetwork (providerLineage p)
+        , providerTip = watch AnswerTip tipRequestNetwork (providerTip p)
+        , providerServedNetwork = \request -> do
+            answered <-
+                watch
+                    AnswerServedNetwork
+                    servedNetworkNetwork
+                    (providerServedNetwork p)
+                    request
+            case answered of
+                Right answer
+                    | answerValue answer /= answerNetwork answer ->
+                        modifyIORef'
+                            answerViolations
+                            ( ( "served network "
+                                    <> show (answerValue answer)
+                                    <> " answered as "
+                                    <> show (answerNetwork answer)
+                              )
+                                :
+                            )
+                _ -> pure ()
+            pure answered
+        , providerProfile =
+            watch AnswerProfile profileRequestNetwork (providerProfile p)
+        , providerPoints =
+            watch AnswerPoints pointsRequestNetwork (providerPoints p)
+        }
+  where
+    watch wrap networkOf call request = do
+        answered <- call request
+        case answered of
+            Right answer
+                | answerMetadata (wrap answer) /= (networkOf request, AtTip) ->
+                    modifyIORef'
+                        answerViolations
+                        ( ( show (networkOf request)
+                                <> " asked, answered "
+                                <> show (answerMetadata (wrap answer))
+                          )
+                            :
+                        )
+            _ -> pure ()
+        pure answered
+
+{- | An answer, encoded and decoded again, is the same answer; it names the
+network of the harness and the tip.
+-}
 roundTrips :: Either Refusal Answer -> Expectation
 roundTrips = \case
     Left refusal -> expectationFailure (show refusal)
     Right answer -> do
+        answerMetadata answer `shouldBe` (preprod, AtTip)
         let bytes = encode answerCodec answer
         case decode answerCodec bytes of
             Right received -> receivedValue received `shouldBe` answer
@@ -323,14 +423,6 @@ unavailableWith part = \case
                 ("reason without " <> show part <> ": " <> T.unpack reason)
     Left other -> expectationFailure (show other)
     Right _ -> expectationFailure "answered"
-
-exchangeVia :: Transport -> IO Exchange
-exchangeVia transport = do
-    provider <- providerOver transport
-    acquired <- providerAcquire provider latest
-    case acquired of
-        Right (_, exchange) -> pure exchange
-        Left refusal -> fail ("acquisition refused: " <> show refusal)
 
 -- | The recorded row of a transaction, edited.
 editedRow :: [Recording] -> Text -> (Value -> Value) -> ByteString
