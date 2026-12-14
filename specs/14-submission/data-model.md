@@ -17,3 +17,7 @@
 ## RequestBody (`Lockness.Koios.Transport`)
 
 - No body, a JSON value, or CBOR bytes. Replaces the optional JSON body of a request; a recording matches a request on it.
+
+## Config (`Lockness.Koios.Config`)
+
+- Gains `configTokenFile :: Maybe FilePath`, `Nothing` in `defaultConfig`: the file the bearer token is read from.

@@ -18,6 +18,7 @@ Issue: https://github.com/lambdasistemi/haskell-lockness/issues/14
 - `sent-at-most-once-per-answer`: the submission is issued once. A redirect is not followed: it is the answer, and not known. Nothing is retried.
 - `koios-implements-it`: the Koios backend implements the interface with the transport, configuration and HTTP client its reads use. The constructor refuses a configuration the reads refuse, with the same reason.
 - `inclusion-sees-the-accepted-id`: the id of an accepted submission, given to the existing inclusion read, finds the transaction.
+- `token-sent-by-reads-and-submission`: the Koios configuration has an optional token file. When it is set, the token is read once, when a provider or a submitter is constructed, and every request of both carries `Authorization: Bearer <token>`; when it is not set, no request carries an Authorization header. A token file that cannot be read, or whose content after stripping surrounding white space is empty or holds a character outside visible ASCII, makes the constructor refuse with a reason that names the file and never the token. No redirect is followed, so the token never reaches a host other than the configured one (singular#820).
 - `no-node-in-the-closure`: the planned dependency closure of the package has no package of the node, ouroboros or ledger families; a check in the CI build gate fails when one appears.
 
 ## Rejection behaviour
@@ -36,10 +37,12 @@ Issue: https://github.com/lambdasistemi/haskell-lockness/issues/14
 
 - Unit tests over recorded Koios answers give each row of the table above its result, including the cases of singular#415, #836 and #873 as not known.
 - A recorded exchange shows a submitted transaction found by the inclusion read with the id the submitter returned.
+- A loopback exchange shows a read and a submission carrying the bearer header when a token file is configured, and no Authorization header without one; a missing or malformed token file is refused, naming the file.
 - The build gate's closure check is green, and red on a closure that holds a forbidden package.
 
 ## Limits
 
 - An accepted answer cannot be recorded without spending on a public network. The accepted answers in the tests are written in the submission service's documented form (a JSON string of the id, status 202) around a real preprod transaction; the refused answer is recorded from preprod by resubmitting a transaction already on chain, which changes nothing on chain.
 - The refusal is carried as the node's answer as given; decoding it into a typed ledger rejection is not done here.
+- The token tests use a loopback stand-in: a recording from the live service needs a real token, which was not used.
 - No retry and no inclusion polling: the caller decides what to do with "not known".
