@@ -22,6 +22,7 @@ import Control.Monad (forever, void)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as BC
+import Data.Char (toLower)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -127,12 +128,11 @@ readRequest conn = go BS.empty
                 (l : ls) -> (l, ls)
                 [] -> ("", [])
         in  ( line
-            , [ (BC.map lower k, BC.dropWhile (== ' ') (BS.drop 1 v))
+            , [ (BC.map toLower k, BC.dropWhile (== ' ') (BS.drop 1 v))
               | l <- headerLines
               , let (k, v) = BC.break (== ':') l
               ]
             )
-    lower c = if c >= 'A' && c <= 'Z' then toEnum (fromEnum c + 32) else c
 
 {- | Run an action with a listener that keeps its connections alive: on each
 connection it answers the first request with the given bytes (which must not

@@ -190,7 +190,13 @@ txInfoRequest ids =
 
 -- | The submission of a signed transaction: its CBOR bytes, as given.
 submitTxRequest :: ByteString -> HttpRequest
-submitTxRequest _ = error "submitTxRequest: not written"
+submitTxRequest transaction =
+    HttpRequest
+        { httpMethod = Post
+        , httpPath = "/submittx"
+        , httpQuery = []
+        , httpBody = CborBody transaction
+        }
 
 -- ---------------------------------------------------------------------
 -- Rows

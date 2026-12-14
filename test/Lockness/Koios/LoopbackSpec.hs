@@ -72,8 +72,9 @@ spec = describe "the live transport against a loopback stand-in (Submit)" $ do
                 ( "is answered by the redirect and is not followed ("
                     <> show status
                     <> ")"
-                ) $
-                withLoopback (redirecting status) $ \base seen -> do
+                )
+                $ withLoopback (redirecting status)
+                $ \base seen -> do
                     transport <- either (fail . T.unpack) pure =<< httpTransport base
                     answer <-
                         transportSend

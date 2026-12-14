@@ -533,8 +533,8 @@ surface = do
                        , ("paged", False)
                        ]
     it
-        "exposes exactly Lockness.Koios and Lockness.Koios.Submitter from the koios sublibrary" $
-        exposedModules (stanzaNamed "library koios" stanzas)
+        "exposes exactly Lockness.Koios and Lockness.Koios.Submitter from the koios sublibrary"
+        $ exposedModules (stanzaNamed "library koios" stanzas)
             `shouldBe` ["Lockness.Koios", "Lockness.Koios.Submitter"]
     it "keeps the seam library free of the sublibrary" $ do
         let body = stanzaNamed "library" stanzas

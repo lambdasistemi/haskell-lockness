@@ -17,7 +17,7 @@ module Lockness.Koios.SubmitSpec
     ) where
 
 import Control.Exception (ErrorCall (..), throwIO)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Data.Aeson (Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
@@ -205,7 +205,7 @@ classification recordings = do
                 NotKnown reason ->
                     reason `shouldSatisfy` T.isInfixOf "connection refused"
                 other -> expectationFailure (show other)
-    describe "an accepted answer" $ do
+    describe "a written accepted answer (202, the id as a JSON string)" $ do
         it "names the submitted transaction as a JSON string" $
             forM_ [200, 201, 202] $ \status ->
                 classify (answerOf status (jsonString (hexText txid)))
@@ -215,8 +215,9 @@ classification recordings = do
                 classify (answerOf 202 (TE.encodeUtf8 (hexText txid) <> end))
                     `shouldBe` Submitted (TxId txid)
         it
-            "names, for each recorded transaction, the id Koios recorded for it" $
-            forM_ transactions $ \(i, c) ->
+            "names, for each recorded transaction, the id Koios recorded for it"
+            $ forM_ transactions
+            $ \(i, c) ->
                 classifySubmission c (acceptedAnswer i)
                     `shouldBe` Submitted (TxId i)
         it "names another recorded transaction: not known" $
@@ -290,8 +291,8 @@ classification recordings = do
                 `shouldBe` Rejected validationBody
     describe "an answer at 400 that is not a validation verdict" $ do
         it
-            "is not known: the relay could not reach its node (singular#415 and #836)" $
-            classify (answerOf 400 connectionErrorBody)
+            "is not known: the relay could not reach its node (singular#415 and #836)"
+            $ classify (answerOf 400 connectionErrorBody)
                 `shouldSatisfy` isNotKnown
         it "is not known: a body that does not decode (singular#873)"
             $ forM_
@@ -370,8 +371,9 @@ classification recordings = do
                 classify (answerOf status validationBody)
                     `shouldSatisfy` isNotKnown
         it
-            "is not known: an accepted-looking body at a status that is not 2xx" $
-            forM_ [199, 300, 400, 404, 500] $ \status ->
+            "is not known: an accepted-looking body at a status that is not 2xx"
+            $ forM_ [199, 300, 400, 404, 500]
+            $ \status ->
                 classify (answerOf status (jsonString (hexText txid)))
                     `shouldSatisfy` isNotKnown
     describe "a refusal is nothing but the verdict at status 400" $ do
@@ -444,29 +446,33 @@ submitter recordings = do
                 Right s -> pure (s, seen)
                 Left reason -> fail (T.unpack reason)
     it
-        "gets the recorded refusal of preprod for the transaction it was recorded for" $ do
-        (transport, seen) <- scriptedTransport recordings
-        built <- koiosSubmitterVia transport configured
-        s <- either (fail . T.unpack) pure built
-        let Recording{recordingResponse = response} = recordedRefusal recordings
-        result <- submitTx s signed
-        result `shouldBe` Rejected (httpResponseBody response)
-        sent <- seen
-        sent `shouldBe` [submitTxRequest cbor]
-    it "accepts the documented answer around the real transaction" $ do
-        (s, seen) <- within (\_ -> pure (acceptedAnswer txid))
-        result <- submitTx s signed
-        result `shouldBe` Submitted (TxId txid)
-        sent <- seen
-        sent `shouldBe` [submitTxRequest cbor]
+        "gets the recorded refusal of preprod for the transaction it was recorded for"
+        $ do
+            (transport, seen) <- scriptedTransport recordings
+            built <- koiosSubmitterVia transport configured
+            s <- either (fail . T.unpack) pure built
+            let Recording{recordingResponse = response} = recordedRefusal recordings
+            result <- submitTx s signed
+            result `shouldBe` Rejected (httpResponseBody response)
+            sent <- seen
+            sent `shouldBe` [submitTxRequest cbor]
     it
-        "does not know the outcome when the answer names another transaction" $ do
-        let other = case [i | (i, _) <- transactionsOf recordings, i /= txid] of
-                (i : _) -> i
-                [] -> error "one recorded transaction only"
-        (s, _) <- within (\_ -> pure (acceptedAnswer other))
-        result <- submitTx s signed
-        result `shouldSatisfy` isNotKnown
+        "accepts the written answer (202, a JSON string id) around the real transaction"
+        $ do
+            (s, seen) <- within (\_ -> pure (acceptedAnswer txid))
+            result <- submitTx s signed
+            result `shouldBe` Submitted (TxId txid)
+            sent <- seen
+            sent `shouldBe` [submitTxRequest cbor]
+    it
+        "does not know the outcome when the answer names another transaction"
+        $ do
+            let other = case [i | (i, _) <- transactionsOf recordings, i /= txid] of
+                    (i : _) -> i
+                    [] -> error "one recorded transaction only"
+            (s, _) <- within (\_ -> pure (acceptedAnswer other))
+            result <- submitTx s signed
+            result `shouldSatisfy` isNotKnown
     describe "sends once, whatever the answer"
         $ forM_
             [ ("a connection failure", Left "connection refused", NotKnownOf)
@@ -540,8 +546,8 @@ constructors = do
         unused = replying (\_ -> pure (Left "unused"))
         viaTransport config = do
             (transport, _) <- unused
-            reads' <- fmap (const ()) <$> koiosProviderVia transport config
-            submits <- fmap (const ()) <$> koiosSubmitterVia transport config
+            reads' <- void <$> koiosProviderVia transport config
+            submits <- void <$> koiosSubmitterVia transport config
             pure (reads', submits)
     forM_ (take 2 bad) $ \(name, config) ->
         it ("refuses " <> name <> " as the reads do") $ do
@@ -554,8 +560,8 @@ constructors = do
         submits `shouldBe` Right ()
     forM_ bad $ \(name, config) ->
         it ("refuses " <> name <> " as the reads do, over the live service") $ do
-            reads' <- fmap (const ()) <$> Live.koiosProvider config
-            submits <- fmap (const ()) <$> Public.koiosSubmitter config
+            reads' <- void <$> Live.koiosProvider config
+            submits <- void <$> Public.koiosSubmitter config
             reads' `shouldSatisfy` isLeft'
             submits `shouldBe` reads'
   where
