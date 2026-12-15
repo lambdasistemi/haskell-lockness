@@ -16,7 +16,10 @@ import Data.Aeson (ToJSON (..), Value (..))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
 import Data.Ratio ((%))
 import Data.Scientific (toBoundedInteger)
@@ -35,7 +38,7 @@ import Lockness.Koios.Transport
     )
 import Lockness.Seam.Objects
 import Lockness.Seam.Provider (Provider (..))
-import Test.Hspec (Spec, describe, it, shouldBe)
+import Test.Hspec (Spec, describe, it, shouldBe, shouldNotBe)
 
 spec :: [Recording] -> Spec
 spec recordings = describe "protocol parameters" $ do
@@ -63,8 +66,13 @@ spec recordings = describe "protocol parameters" $ do
                         koios
                         (ProtocolParametersRequest preprod AtTip)
                 unavailableWith (T.intercalate "." path) answer
-    describe "a missing parameter" $
-        forM_ (leafPaths (recordedObject recordings)) $ \path ->
+    describe "a missing parameter"
+        $ forM_
+            ( filter
+                ((/= ["costModels"]) . take 1)
+                (leafPaths (recordedObject recordings))
+            )
+        $ \path ->
             it ("is not answered: " <> T.unpack (T.intercalate "." path)) $ do
                 koios <- providerAnswering (editing recordings (deleteAt path))
                 answer <-
@@ -72,6 +80,7 @@ spec recordings = describe "protocol parameters" $ do
                         koios
                         (ProtocolParametersRequest preprod AtTip)
                 unavailableWith (T.intercalate "." path <> " is missing") answer
+    costModelsSpec recordings
     edgeSpec recordings
     it "does not answer a body that is not an object" $ do
         koios <-
@@ -489,3 +498,113 @@ edgeSpec recordings = describe "an execution price at the edge of its bound" $
                     fmap (priceMem . ppExecutionPrices . answerValue) answer
                         `shouldBe` Right ratio
                 Left () -> unavailableWith "priceMemory" answer
+
+-- ---------------------------------------------------------------------
+-- The cost models
+
+{- | A language the answer omits from @costModels@ is read as an empty list,
+which the seam allows: a network started in Conway has no PlutusV2 cost
+model, and the parameters it answers are still its parameters. A cost
+model that is there and is not a list of costs, and an answer with no
+@costModels@ at all, are still refused.
+-}
+costModelsSpec :: [Recording] -> Spec
+costModelsSpec recordings = describe "a cost model the answer omits" $ do
+    it
+        "is read as an empty list: the answer of the development network, which has none for PlutusV2"
+        $ do
+            body <-
+                BS.readFile "test/fixtures/koios/devnet/cli_protocol_params.json"
+            let facade = either error id (Aeson.eitherDecodeStrict' body) :: Value
+            koios <- providerAnswering (serving recordings (const body))
+            answer <-
+                providerProtocolParameters
+                    koios
+                    (ProtocolParametersRequest preprod AtTip)
+            let models = ppCostModels . answerValue <$> answer
+            fmap costPlutusV2 models `shouldBe` Right []
+            fmap costPlutusV1 models `shouldBe` Right (costsOf "PlutusV1" facade)
+            fmap costPlutusV3 models `shouldBe` Right (costsOf "PlutusV3" facade)
+            fmap costPlutusV1 models `shouldNotBe` Right []
+            fmap costPlutusV3 models `shouldNotBe` Right []
+            fmap (ppMinFeeA . answerValue) answer
+                `shouldBe` Right (fromInteger (integerAt ["txFeePerByte"] facade))
+            fmap (ppMinFeeB . answerValue) answer
+                `shouldBe` Right (fromInteger (integerAt ["txFeeFixed"] facade))
+            fmap (ppCoinsPerUtxoByte . answerValue) answer
+                `shouldBe` Right (fromInteger (integerAt ["utxoCostPerByte"] facade))
+    forM_ languages $ \(language, field) ->
+        it
+            ("is read as empty whichever language it is: " <> T.unpack language)
+            $ do
+                baseline <- answerOf recordings id
+                answer <- answerOf recordings (deleteAt ["costModels", language])
+                fmap (field . ppCostModels . answerValue) answer `shouldBe` Right []
+                fmap (otherModels language) answer
+                    `shouldBe` fmap (otherModels language) baseline
+    describe "a cost model that is there and is no list is refused"
+        $ forM_
+            [ ("a string", String "x")
+            , ("null", Null)
+            , ("a number", int 1)
+            , ("an object", Object mempty)
+            ]
+        $ \(name, bad) ->
+            it name $ do
+                answer <- answerOf recordings (setAt ["costModels", "PlutusV2"] bad)
+                unavailableWith "costModels.PlutusV2 is not a list" answer
+    it "is refused when the answer has no costModels at all" $ do
+        answer <- answerOf recordings (deleteAt ["costModels"])
+        unavailableWith "costModels" answer
+    it "is refused when costModels is not an object" $ do
+        answer <- answerOf recordings (setAt ["costModels"] (Array V.empty))
+        unavailableWith "costModels" answer
+  where
+    languages =
+        [ ("PlutusV1", costPlutusV1)
+        , ("PlutusV2", costPlutusV2)
+        , ("PlutusV3", costPlutusV3)
+        ]
+    -- the models of the other two languages
+    otherModels language answer =
+        [ field (ppCostModels (answerValue answer))
+        | (other, field) <- languages
+        , other /= language
+        ]
+
+-- | The answer of the provider when the recorded answer is edited.
+answerOf
+    :: [Recording]
+    -> (Value -> Value)
+    -> IO (Either Refusal ProtocolParametersAnswer)
+answerOf recordings edit = do
+    koios <- providerAnswering (editing recordings edit)
+    providerProtocolParameters
+        koios
+        (ProtocolParametersRequest preprod AtTip)
+
+-- | The recorded requests answered from the recordings, the cli request with the body.
+serving
+    :: [Recording]
+    -> (() -> ByteString)
+    -> HttpRequest
+    -> IO (Either Text HttpResponse)
+serving recordings body request
+    | request == cliRequest = pure (Right (jsonResponse (body ())))
+    | otherwise = transportSend (transportOver recordings) request
+
+-- | The costs a facade answer states for a language.
+costsOf :: Text -> Value -> [Int64]
+costsOf language value = case valueAt ["costModels", language] value of
+    Just (Array xs) ->
+        [ n
+        | Number x <- V.toList xs
+        , Just n <- [toBoundedInteger x :: Maybe Int64]
+        ]
+    _ -> error ("no cost model " <> T.unpack language)
+
+-- | A whole number of a facade answer.
+integerAt :: [Text] -> Value -> Integer
+integerAt path value = case valueAt path value of
+    Just (Number x) | Just n <- toBoundedInteger x -> toInteger (n :: Int64)
+    _ -> error ("no whole number at " <> show path)

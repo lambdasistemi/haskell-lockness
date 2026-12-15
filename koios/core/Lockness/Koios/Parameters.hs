@@ -9,7 +9,11 @@ node's own JSON form. Every parameter of the format is read from it, and
 each is checked against the bound the ledger's CDDL gives it before it is
 stored in the narrower type of the format: a value outside its bound, a
 fraction where an integer is, or a missing parameter refuses the whole
-answer. A map with one parameter missing is never returned.
+answer. A map with one parameter missing is never returned. The one
+exception is the cost model of a language: a network started in Conway has
+none for PlutusV2, and a language the answer leaves out of @costModels@ is
+read as an empty list of costs, which the format allows. A cost model that is
+there must be a list of costs, and @costModels@ itself must be there.
 -}
 module Lockness.Koios.Parameters
     ( decodeProtocolParameters
@@ -99,21 +103,27 @@ decodeProtocolParameters root = case root of
         ProtocolVersion
             <$> bounded 0 12 ["protocolVersion", "major"]
             <*> sized ["protocolVersion", "minor"]
-    costModels =
-        CostModels
-            <$> costs "PlutusV1"
-            <*> costs "PlutusV2"
-            <*> costs "PlutusV3"
-    costs language = do
-        let path = ["costModels", language]
-        found <- at root path
+    -- a language the answer leaves out has no cost model: an empty list, which
+    -- the seam allows; one that is there must be a list of costs
+    costModels = do
+        found <- at root ["costModels"]
         case found of
-            Array xs ->
+            Object models ->
+                CostModels
+                    <$> costs models "PlutusV1"
+                    <*> costs models "PlutusV2"
+                    <*> costs models "PlutusV3"
+            _ -> refuse ["costModels"] "is not an object"
+    costs models language = do
+        let path = ["costModels", language]
+        case KM.lookup (Key.fromText language) models of
+            Nothing -> Right []
+            Just (Array xs) ->
                 map fromInteger
                     <$> traverse
                         (integral path >=> inRange minInt64 maxInt64 path)
                         (V.toList xs)
-            _ -> refuse path "is not a list"
+            Just _ -> refuse path "is not a list"
     coin :: (Num a) => Path -> Either Text a
     coin = bounded 0 maxWord64
     sized :: (Num a) => Path -> Either Text a
